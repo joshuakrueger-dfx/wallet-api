@@ -613,7 +613,11 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
   account (the open cap of the endpoints) and in turns: every account's oldest request first, then every account's
   second, and so on. The endpoints check that cap under a lock per account, so requests that arrive at the same time
   cannot pass it together.
-- **What the SDK reaches.** The Spark operators, the SSP and Breez (with the API key), nothing else. Its chain service
+- **What the SDK reaches.** The Spark operators, the SSP and Breez (with the API key), nothing else. It is built
+  without an LNURL server (`lnurlDomain` unset): the SDK's mainnet preset names Breez's hosted one, and with a domain
+  every `syncWallet` would read the wallet's Lightning address there with a request the identity key signs, on a client
+  of the SDK's own that `withLnurlClient` does not replace ([spark-spike.md](spark-spike.md), section 7;
+  `test/sync/spark/spark-sdk-lnurl.db-spec.ts` runs such a sync with the pinned SDK). Its chain service
   is the sync service's own (`src/sync/spark/spark-chain-service.ts`): tip and fee rates from `btc_chain_tip` and
   `btc_fee_estimate` of `Bitcoin`, every other chain lookup refused, so Spark's on-chain deposits and withdrawals stay
   off. The fiat service and the LNURL client refuse every call, and the SDK's external input parsers are off: wallet-api
@@ -628,7 +632,9 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
   directory of its own.
 - **Signers.** The SDK gets proxy signers. Every call becomes a row of `spark_sign_request` with the job that caused it
   (`session`, `claim`, `receive`, `send`); the device answers through wallet-api. Each wallet runs one piece of work at
-  a time, and the label is the job that runs; the operator login is always `session`. The identity public key comes
+  a time, and the label is the job that runs; the operator login is always `session`. A `signMessage` is never
+  forwarded, and a message of an LNURL server is refused on every call that could sign it, both without a row
+  ([spark-spike.md](spark-spike.md), section 6.2). The identity public key comes
   from the session, leaf public keys are cached; nothing else is signed here. `supportsAdaptorV2` answers `false`, so
   FROST jobs keep the form the device signer of SDK `0.27.2` knows. The operator login waits at most
   `SPARK_LOGIN_SIGN_TIMEOUT_SECONDS` (operators refuse after one minute), every other call `SPARK_SIGN_TIMEOUT_SECONDS`.

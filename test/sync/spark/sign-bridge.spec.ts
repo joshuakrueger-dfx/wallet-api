@@ -4,6 +4,7 @@ import {
   BREEZ_SIGNER_METHODS,
   IDENTITY_KEY_REFUSAL,
   IDENTITY_PROOF_REFUSAL,
+  LNURL_MESSAGE_REFUSAL,
   LOGIN_METHOD,
   NOT_BYTES_REFUSAL,
   NOT_PATH_REFUSAL,
@@ -13,7 +14,9 @@ import {
   isChildKeyPath,
   signerBytes,
   isIdentityProofMessage,
+  isLnurlServerMessage,
   SESSION_JOB,
+  SIGN_MESSAGE_REFUSAL,
   SPARK_SIGNER_METHODS,
   SignBridge,
   SignJob,
@@ -193,16 +196,14 @@ describe('proxy signers', () => {
     const { bridge, signers, current } = setup();
     // The methods that sign bytes with the identity key get bytes; the others take any arguments.
     const argsOf = (method: string): unknown[] => {
-      if (method === 'signMessage') {
-        return [new Uint8Array([1, 2])];
-      }
       if (['prepareStaticDepositClaim', 'startStaticDepositRefund', 'startWatchtowerExitRecovery'].includes(method)) {
         return [{ index: 0, userStatement: [1, 2] }];
       }
       return ['a', 1];
     };
+    // signMessage is never forwarded (below).
     for (const method of SPARK_SIGNER_METHODS.filter(
-      (name) => name !== 'getPublicKeyForLeaf' && name !== LOGIN_METHOD,
+      (name) => name !== 'getPublicKeyForLeaf' && name !== LOGIN_METHOD && name !== 'signMessage',
     )) {
       await (signers.spark[method] as (...args: unknown[]) => Promise<unknown>)(...argsOf(method));
       expect(bridge.call).toHaveBeenLastCalledWith(ACCOUNT, current.job, 'spark', method, argsOf(method));
@@ -288,14 +289,125 @@ describe('proxy signers', () => {
       expect((refusal as SignRefusedError).code).toBe(IDENTITY_PROOF_REFUSAL);
     }
     expect(bridge.call).not.toHaveBeenCalled();
-
-    // Any other message still goes to the device as before.
-    const other = new TextEncoder().encode('lightning address transfer');
-    await expect(signMessage(other)).resolves.toEqual({ bytes: [9] });
-    expect(bridge.call).toHaveBeenLastCalledWith(ACCOUNT, { job: 'receive', jobRef: 'r7' }, 'spark', 'signMessage', [
-      other,
-    ]);
     expect(isIdentityProofMessage('DFX wallet: prove Spark identity')).toBe(false);
+  });
+
+  // The messages of Breez's LNURL server (SDK 0.28.3): `breez-lnurl:v2` statements and the forms from before `v2`.
+  const TIMESTAMP = '1796979203';
+  const OTHER_IDENTITY = `03${'cd'.repeat(32)}`;
+  const v2 = (...fields: string[]) => ['breez-lnurl:v2', ...fields].join('\n');
+  const LNURL_MESSAGES: [string, string][] = [
+    ['metadata', v2('metadata', 'lnurl.example', IDENTITY, TIMESTAMP)],
+    ['recover', v2('recover', 'lnurl.example', IDENTITY, TIMESTAMP)],
+    ['available', v2('available', 'lnurl.example', IDENTITY, 'alice', TIMESTAMP)],
+    ['register', v2('register', 'lnurl.example', 'alice', 'ab'.repeat(32), TIMESTAMP)],
+    ['unregister', v2('unregister', 'lnurl.example', 'alice', TIMESTAMP)],
+    ['transfer-from', v2('transfer-from', 'lnurl.example', 'alice', IDENTITY, OTHER_IDENTITY, TIMESTAMP)],
+    ['transfer-to', v2('transfer-to', 'lnurl.example', 'alice', IDENTITY, OTHER_IDENTITY, 'ab'.repeat(32), TIMESTAMP)],
+    ['another breez-lnurl text', 'breez-lnurl:v3\nanything'],
+    ['a register from before v2', `alice-${TIMESTAMP}`],
+    ['an unregister from before v2', `unregister:alice.b+c-${TIMESTAMP}`],
+    ['a recover or metadata read from before v2', `${IDENTITY}-${TIMESTAMP}`],
+    ['a transfer from before v2', `transfer:alice-${OTHER_IDENTITY}`],
+  ];
+  const STATEMENT_METHODS = ['prepareStaticDepositClaim', 'startStaticDepositRefund', 'startWatchtowerExitRecovery'];
+
+  /** Proxy signers over the real bridge and store, so a sign request would be an INSERT in `db.calls`. */
+  function setupWithStore() {
+    const db = new RecordingDb((sql) =>
+      sql.startsWith('INSERT')
+        ? [{ id: 'id-1' }]
+        : [{ status: 'answered', answer: { bytes: [9] }, refusal_code: null }],
+    );
+    const bridge = new SignBridge(new SignRequestStore(db), { signTimeoutMs: 1000, loginSignTimeoutMs: 1000 });
+    const signers = proxySigners(bridge, ACCOUNT, IDENTITY, () => ({ job: 'receive', jobRef: 'r7' }));
+    const inserts = () => db.calls.filter((call) => call.sql.startsWith('INSERT'));
+    return { db, signers, inserts };
+  }
+
+  // No job of the sync service registers a Lightning address, so no signMessage is expected: the SDK asks for one
+  // only for an LNURL server (the metadata read of every syncWallet when a domain is set), and it is built without.
+  it('refuses every signMessage, without a sign request', async () => {
+    const { db, signers } = setupWithStore();
+    const signMessage = signers.spark.signMessage as (message: unknown) => Promise<unknown>;
+    for (const [label, text] of LNURL_MESSAGES) {
+      for (const message of [new TextEncoder().encode(text), [...Buffer.from(text)]]) {
+        const refusal = await refusalOf(signMessage(message));
+        expect(refusal).toBeInstanceOf(SignRefusedError);
+        expect([label, (refusal as SignRefusedError).code]).toEqual([label, LNURL_MESSAGE_REFUSAL]);
+      }
+    }
+    for (const text of ['lightning address transfer', 'hello', '', 'alice-bob', 'breez-lnurl']) {
+      const refusal = await refusalOf(signMessage(new TextEncoder().encode(text)));
+      expect(refusal).toBeInstanceOf(SignRefusedError);
+      expect([text, (refusal as SignRefusedError).code]).toEqual([text, SIGN_MESSAGE_REFUSAL]);
+    }
+    const binary = await refusalOf(signMessage(new Uint8Array([0xff, 0xfe, 0x2d, 0x31])));
+    expect((binary as SignRefusedError).code).toBe(SIGN_MESSAGE_REFUSAL);
+    expect(db.calls).toEqual([]);
+  });
+
+  // Bypass: four more calls sign caller-chosen bytes with the identity key in the scheme the LNURL server verifies.
+  it('refuses an LNURL server message as an operator challenge or a user statement, without a sign request', async () => {
+    const { db, signers } = setupWithStore();
+    const login = signers.spark[LOGIN_METHOD] as (challenge: unknown) => Promise<unknown>;
+    for (const [label, text] of LNURL_MESSAGES) {
+      for (const bytes of [new TextEncoder().encode(text), [...Buffer.from(text)]]) {
+        const refusals = [await refusalOf(login(bytes))];
+        for (const method of STATEMENT_METHODS) {
+          const start = signers.spark[method] as (request: unknown) => Promise<unknown>;
+          refusals.push(await refusalOf(start({ index: 0, userStatement: bytes })));
+        }
+        for (const refusal of refusals) {
+          expect(refusal).toBeInstanceOf(SignRefusedError);
+          expect([label, (refusal as SignRefusedError).code]).toEqual([label, LNURL_MESSAGE_REFUSAL]);
+        }
+      }
+    }
+    expect(db.calls).toEqual([]);
+  });
+
+  it('still forwards an operator challenge, a user statement and the other calls as sign requests', async () => {
+    const { signers, inserts } = setupWithStore();
+    // An operator challenge is a protobuf message with a random nonce: also as valid UTF-8 its field tags are control
+    // characters, which no form from before v2 holds.
+    const challenge = new Uint8Array([0x08, 0x01, 0x10, 0x2d, 0x31, 0x32]);
+    const login = signers.spark[LOGIN_METHOD] as (challenge: unknown) => Promise<unknown>;
+    await expect(login(challenge)).resolves.toEqual({ bytes: [9] });
+    expect(inserts()).toHaveLength(1);
+    expect(inserts()[0].params.slice(0, 5)).toEqual([ACCOUNT, 'session', null, 'spark', LOGIN_METHOD]);
+    expect(decodeSparkValue(JSON.parse(inserts()[0].params[5] as string))).toEqual({ args: [challenge] });
+
+    const statements = ['claim deposit', 'alice bob-1', 'transfer:alice', 'unregister:-x', 'not breez-lnurl:v2'];
+    let expected = 1;
+    for (const method of STATEMENT_METHODS) {
+      for (const text of statements) {
+        const start = signers.spark[method] as (request: unknown) => Promise<unknown>;
+        await expect(start({ index: 0, userStatement: new TextEncoder().encode(text) })).resolves.toEqual({
+          bytes: [9],
+        });
+        expect(inserts()).toHaveLength(++expected);
+        expect(inserts()[expected - 1].params.slice(0, 5)).toEqual([ACCOUNT, 'receive', 'r7', 'spark', method]);
+      }
+    }
+    // Bytes that are no valid UTF-8 are no text of the forms from before v2.
+    await expect(login(new Uint8Array([0x61, 0xff, 0x2d, 0x31]))).resolves.toEqual({ bytes: [9] });
+    await (signers.spark.prepareClaim as (request: unknown) => Promise<unknown>)({ leaves: [] });
+    expect(inserts()).toHaveLength(expected + 2);
+    expect(inserts()[expected + 1].params.slice(0, 5)).toEqual([ACCOUNT, 'receive', 'r7', 'spark', 'prepareClaim']);
+  });
+
+  it('recognises the messages of an LNURL server only as bytes', () => {
+    for (const [label, text] of LNURL_MESSAGES) {
+      expect([label, isLnurlServerMessage(Buffer.from(text))]).toEqual([label, true]);
+      expect([label, isLnurlServerMessage(text)]).toEqual([label, false]);
+    }
+    // A byte order mark, a final line end or a space makes none of the forms from before v2.
+    const bom = String.fromCharCode(0xfeff);
+    for (const text of [`${bom}alice-${TIMESTAMP}`, `alice-${TIMESTAMP}\n`, `al ice-${TIMESTAMP}`, 'alice-', '-1']) {
+      expect([text, isLnurlServerMessage(Buffer.from(text))]).toEqual([text, false]);
+    }
+    expect(isLnurlServerMessage(undefined)).toBe(false);
   });
 
   /** The refusal of `call`, or undefined when it resolved. */
@@ -365,8 +477,8 @@ describe('proxy signers', () => {
     const sparse: number[] = [1];
     sparse[2] = 3;
     const forwarded: [string, unknown[]][] = [
-      ['signMessage', [new Uint8Array([1, 2])]],
-      ['signMessage', [[1, 2]]],
+      [LOGIN_METHOD, [new Uint8Array([1, 2])]],
+      [LOGIN_METHOD, [[1, 2]]],
       [LOGIN_METHOD, [Buffer.from([7])]],
       ['prepareStaticDepositClaim', [{ index: 0, userStatement: [1, 2] }]],
       ['signFrost', [[{ message: new Uint8Array([1]), keyPackage: { ids: [1, 2] } }]]],
@@ -489,6 +601,10 @@ describe('proxy signers', () => {
       const refusal = await refusalOf((signers.spark[method] as (value: unknown) => Promise<unknown>)(arg));
       if (refused) {
         expect((refusal as SignRefusedError).code).toBe(NOT_PLAIN_REFUSAL);
+        expect(stored).toHaveLength(before);
+      } else if (method === 'signMessage') {
+        // Neutralised as the others, then refused as every signMessage.
+        expect((refusal as SignRefusedError).code).toBe(SIGN_MESSAGE_REFUSAL);
         expect(stored).toHaveLength(before);
       } else {
         expect(refusal).toBeUndefined();

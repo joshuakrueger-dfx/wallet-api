@@ -313,6 +313,48 @@ export function isIdentityProofMessage(message: unknown): boolean {
   return bytes !== undefined && bytes.toString('utf8').includes(SPARK_IDENTITY_PROOF_TITLE);
 }
 
+/** The refusal code of a `signMessage`: no job of the sync service needs one, so none becomes a sign request. */
+export const SIGN_MESSAGE_REFUSAL = 'sign-message';
+
+/** The refusal code of a request whose bytes to sign are a message of an LNURL server. */
+export const LNURL_MESSAGE_REFUSAL = 'lnurl-message';
+
+/** The prefix Breez reserves for the messages its LNURL server verifies (`breez-lnurl:v2`, then the action). */
+const LNURL_MESSAGE_PREFIX = Buffer.from('breez-lnurl:');
+
+/**
+ * The messages the LNURL server of SDK 0.28.3 still verifies from before `breez-lnurl:v2`, as texts: a register as
+ * `<name>-<timestamp>`, an unregister as `unregister:<name>-<timestamp>`, a recover or metadata read as
+ * `<identity>-<timestamp>`, and a transfer as `transfer:<name>-<to identity>`. A name is an e-mail local part without
+ * quotes and the identity a path segment; both are matched here as any printable ASCII without a space, which covers
+ * them.
+ */
+const LEGACY_LNURL_MESSAGES = [/^(?:unregister:)?[\x21-\x7e]+-[0-9]+$/, /^transfer:[\x21-\x7e]+-[\x21-\x7e]+$/];
+
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * True when `message` is bytes (`signerBytes`) in a form an LNURL server of Breez verifies as a signed statement of the
+ * identity key: bytes that start with `breez-lnurl:`, or valid UTF-8 in one of the forms from before `v2`
+ * (`LEGACY_LNURL_MESSAGES`). Such a signature can register, hand over or remove a Lightning address of the identity.
+ */
+export function isLnurlServerMessage(message: unknown): boolean {
+  const bytes = signerBytes(message);
+  if (bytes === undefined) {
+    return false;
+  }
+  if (bytes.subarray(0, LNURL_MESSAGE_PREFIX.length).equals(LNURL_MESSAGE_PREFIX)) {
+    return true;
+  }
+  let text: string;
+  try {
+    text = utf8.decode(bytes);
+  } catch {
+    return false;
+  }
+  return LEGACY_LNURL_MESSAGES.some((form) => form.test(text));
+}
+
 /** The `userStatement` of a request object (the first argument). */
 const userStatement = (args: unknown[]) => (Object(args[0]) as { userStatement?: unknown }).userStatement;
 
@@ -386,7 +428,8 @@ export function digestPathRefusal(path: unknown): string | undefined {
 /**
  * The two signer objects for one wallet. The identity public key is answered from the device's session (public data,
  * no round trip); leaf public keys are cached once the device has answered them; everything else goes to the device,
- * labelled with `job()`, the wallet's current job, except the operator login, which is always `session`.
+ * labelled with `job()`, the wallet's current job, except the operator login, which is always `session`, and except
+ * what the proxy refuses itself, without a sign request (below).
  */
 export function proxySigners(
   bridge: SignBridge,
@@ -407,7 +450,8 @@ export function proxySigners(
   // identity key over SHA-256 of a text that contains its title. It is signed only in the device's own flow. No
   // request that could yield one becomes a sign request. A call that signs caller-chosen bytes with the identity key
   // in that scheme (`signMessage`, `signAuthenticationChallenge`, and the `userStatement` of
-  // `prepareStaticDepositClaim`, `startStaticDepositRefund` and `startWatchtowerExitRecovery`) is forwarded only when
+  // `prepareStaticDepositClaim`, `startStaticDepositRefund` and `startWatchtowerExitRecovery`) is checked, and all but
+  // `signMessage` (never forwarded, see below) are forwarded only when
   // those bytes are a `Uint8Array` or an array of integers 0 to 255 without the title: bytes in any other form are
   // refused (`not-bytes`, fail closed), bytes with the title anywhere are refused (`identity-proof`). Every check runs
   // on the plain-data copy of the arguments that is then forwarded (`plainSignerArgs`); arguments it does not copy as
@@ -422,6 +466,11 @@ export function proxySigners(
   // no ECDSA proof accepts; all others sign with leaf, deposit or FROST keys. So no sign request the proxy writes asks
   // the device, signing what the request carries, for a signature that verifies as an identity proof; the device
   // applies the same refusals itself (docs/spark-spike.md, section 9).
+  // The same five calls would also sign a message of an LNURL server (the scheme Breez's LNURL server verifies), which
+  // can register, hand over or remove a Lightning address of the identity. No job of the sync service registers one,
+  // so none is expected: bytes in such a form are refused on all five (`lnurl-message`, `isLnurlServerMessage`), and
+  // `signMessage` is refused whatever it carries (`sign-message`), all without a sign request. The SDK is built without
+  // an LNURL server (`buildSparkSdk`), so it asks for none.
   // Every call is checked and forwarded as one plain-data copy of its arguments (`plainSignerArgs`), never as the
   // caller's objects, which could answer the encoding of the sign request differently than the check.
   for (const method of SPARK_SIGNER_METHODS) {
@@ -436,6 +485,12 @@ export function proxySigners(
         if (isIdentityProofMessage(bytes)) {
           throw new SignRefusedError(IDENTITY_PROOF_REFUSAL);
         }
+        if (isLnurlServerMessage(bytes)) {
+          throw new SignRefusedError(LNURL_MESSAGE_REFUSAL);
+        }
+      }
+      if (method === 'signMessage') {
+        throw new SignRefusedError(SIGN_MESSAGE_REFUSAL);
       }
       return bridge.call(accountId, jobOf(method), 'spark', method, args);
     };
