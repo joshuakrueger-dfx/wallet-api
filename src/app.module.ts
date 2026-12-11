@@ -9,6 +9,7 @@ import { BitcoinReceiptModule } from './bitcoin/receipt/bitcoin-receipt.module';
 import { BusinessReceiptModule } from './business-receipts/business-receipt.module';
 import { WalletConfigModule } from './config/config.module';
 import { validateEnvironment } from './config/environment';
+import { DestinationModule } from './destination/destination.module';
 import { DfxHistoryModule } from './dfx-history/dfx-history.module';
 import { DiagnosticsModule } from './diagnostics/diagnostics.module';
 import { EncryptedSecretModule } from './encrypted-secret/encrypted-secret.module';
@@ -72,6 +73,7 @@ import { WalletsModule } from './wallets/wallets.module';
     EncryptedSecretModule,
     AssetsModule,
     FiatModule,
+    DestinationModule,
     DfxHistoryModule,
     BitcoinReceiptModule,
     BusinessReceiptModule,

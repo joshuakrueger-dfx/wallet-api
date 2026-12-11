@@ -119,6 +119,7 @@ Wallet API decides which chain families the passkey wallet offers. The app shows
     "assetList": false,
     "businessReceipts": false,
     "chainReceipts": false,
+    "destinationCheck": false,
     "dfxHistory": false,
     "fiatBalances": false,
     "hardwareWallets": false,
@@ -187,7 +188,9 @@ the sync service resolves them through `external_lookup` (step 7b). Until then e
 
 `GET /v1/wallet/chains` and `GET /v1/wallet/addresses` leave out the entries of a family that is off. Stored addresses
 stay in the database and are listed again when their family is switched on. `GET /v1/wallet/prices`,
-`GET /v1/wallet/prices/btc/history`, and `GET /v1/wallet/lists/:id` do not belong to a family.
+`GET /v1/wallet/prices/btc/history`, and `GET /v1/wallet/lists/:id` do not belong to a family. Neither does
+`POST /v1/wallet/destination` (section "Destination"): it stays on while a family is off and answers 400
+`DestinationUnsupported` for a destination of that family.
 
 ### Features
 
@@ -201,12 +204,12 @@ feature is on in `dev` and off in `stg` and `prd` until it is released; `loc` fo
 or value of a route that stays on refuses it while off as named below, with the same answer or, for a `passphrase` slot,
 with 400 `SlotKindNotSupported`.
 
-| Environment (`ENVIRONMENT`) | `assetList` | `businessReceipts` | `chainReceipts` | `dfxHistory` | `fiatBalances` | `hardwareWallets` | `passwordWallet` | `portfolioHistory` | `ultra` | `walletManagement` |
-| --------------------------- | ----------- | ------------------ | --------------- | ------------ | -------------- | ----------------- | ---------------- | ------------------ | ------- | ------------------ |
-| `prd`                       | `false`     | `false`            | `false`         | `false`      | `false`        | `false`           | `false`          | `false`            | `false` | `false`            |
-| `stg`                       | `false`     | `false`            | `false`         | `false`      | `false`        | `false`           | `false`          | `false`            | `false` | `false`            |
-| `dev`                       | `true`      | `true`             | `true`          | `true`       | `true`         | `true`            | `true`           | `true`             | `true`  | `true`             |
-| `loc`                       | `false`     | `false`            | `false`         | `false`      | `false`        | `false`           | `false`          | `false`            | `false` | `false`            |
+| Environment (`ENVIRONMENT`) | `assetList` | `businessReceipts` | `chainReceipts` | `destinationCheck` | `dfxHistory` | `fiatBalances` | `hardwareWallets` | `passwordWallet` | `portfolioHistory` | `ultra` | `walletManagement` |
+| --------------------------- | ----------- | ------------------ | --------------- | ------------------ | ------------ | -------------- | ----------------- | ---------------- | ------------------ | ------- | ------------------ |
+| `prd`                       | `false`     | `false`            | `false`         | `false`            | `false`      | `false`        | `false`           | `false`          | `false`            | `false` | `false`            |
+| `stg`                       | `false`     | `false`            | `false`         | `false`            | `false`      | `false`        | `false`           | `false`          | `false`            | `false` | `false`            |
+| `dev`                       | `true`      | `true`             | `true`          | `true`             | `true`       | `true`         | `true`            | `true`           | `true`             | `true`  | `true`             |
+| `loc`                       | `false`     | `false`            | `false`         | `false`            | `false`      | `false`        | `false`           | `false`          | `false`            | `false` | `false`            |
 
 - `assetList`: `GET /v1/wallet/assets` (section "Assets").
 - `businessReceipts`: `GET /v1/wallet/history/:id/receipt` and `GET /v1/wallet/history/export/cointracking`, the PDF
@@ -216,6 +219,8 @@ with 400 `SlotKindNotSupported`.
   first: while the family is off it answers 403 `WalletFamilyDisabled`. The receipt of a chain entry of
   `GET /v1/wallet/history/:id/receipt` needs both as well; it is refused after the entry is read (section "Business
   receipts").
+- `destinationCheck`: `POST /v1/wallet/destination`, what the text of a QR code, a paste or a manual entry is and which
+  family pays it (section "Destination"). It has no sync job and stores nothing.
 - `dfxHistory`: the DFX account link and the merged history (`/v1/wallet/dfx-link`, `/v1/wallet/history`) and their
   sync jobs (section "DFX history").
 - `fiatBalances`: `GET /v1/wallet/fiat` and the fiat balance job `dfx.fiat-balances` (section "Fiat balances"; it runs
@@ -319,7 +324,9 @@ address (`PUT /v1/wallet/addresses`) and starting a session each need a signatur
 
 A send goes to a mainnet Spark address (with an amount) or a mainnet BOLT11 invoice only; a Lightning address, an
 LNURL or anything else is refused before a request is stored, because the SDK would have to ask a third-party server
-about it. An invoice has at most one send that is open or whose outcome is not known yet. A send runs `requested` → `prepared` (the sync service built the package) → `signed` (the device signed it)
+about it. What counts as an invoice is decided by the decoder of section "Destination" (the bech32 checksum, the
+prefix `lnbc`, the amount, and tagged fields that fill the data exactly), so `POST /v1/wallet/destination` and
+`POST /v1/wallet/spark/send` never disagree about one. An invoice has at most one send that is open or whose outcome is not known yet. A send runs `requested` → `prepared` (the sync service built the package) → `signed` (the device signed it)
 → `publishing` → `published`. It ends `refused` when the device declines the package, `expired` when it is not signed
 and published within its lifetime, `failed` when the SDK refuses it, and `unknown` when a publish ended without a
 certain outcome; the sync service then settles it from the wallet's payments and never publishes it a second time.
@@ -362,6 +369,114 @@ Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, 
 | `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice         |
 | `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                 |
 | `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet                  |
+
+## Destination
+
+`POST /v1/wallet/destination` tells the wallet's one send field what it was given: the raw text of a QR code, a paste
+or a manual entry. The app sends the text as it is and shows what the answer says; it decodes nothing itself
+(section "Where the logic lives"). The route decodes its input and reads the family switches. It reaches no other
+service and reads no table besides the session: an LNURL or a Lightning address would need a lookup at a third-party
+server and is refused, never looked up ([docs/architecture-rule.md](docs/architecture-rule.md)).
+
+The route is behind the feature switch `destinationCheck` of `walletFeatures` (`src/config/environments/<env>.ts`;
+`GET /v1/wallet/config` answers it under `features`):
+
+| Environment (`ENVIRONMENT`) | `destinationCheck` |
+| --------------------------- | ------------------ |
+| `prd`                       | `false`            |
+| `stg`                       | `false`            |
+| `dev`                       | `true`             |
+| `loc`                       | `false`            |
+
+`loc` follows Production (section "Features"); the tests of the feature switch it on themselves.
+
+**Guard order:** the feature switch first (403 `WalletFeatureDisabled` while it is off, before the session check), then
+the session (401 `SessionRequired` without one, 401 `SessionInvalid` for one that is not live), then the JSON type
+check of the body (400 `BadRequest`), then the budget of the account (429 `DestinationRateLimited`: 60 requests per
+account and minute in each running instance, refusals included), then the classification. The route belongs to no
+wallet family: it answers while `bitcoin` or `spark` is off.
+
+Request:
+
+```json
+{ "input": "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=0.001", "blockchain": "Bitcoin" }
+```
+
+- `input` (required): a string of 1 to 2048 characters with at least one character that is no white space. Surrounding
+  white space is dropped.
+- `blockchain` (optional, default `Bitcoin`): the blockchain id of the Bitcoin routes the wallet pays on, a string of
+  at most 64 characters. A Bitcoin address is read for this network, exactly as
+  `POST /v1/wallet/bitcoin/:blockchain/prepare` reads its destination. An id the Bitcoin routes do not answer for
+  (unknown, or `BitcoinRegtest` on `prd`) answers 404 `EsploraNotConfigured`, their code, whatever the input is.
+
+Response 200 (the route stores nothing, so it does not answer 201):
+
+```json
+{
+  "kind": "bitcoinAddress",
+  "family": "bitcoin",
+  "normalized": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+  "blockchain": "Bitcoin",
+  "amountSats": 100000
+}
+```
+
+| Field        | Type    | Present                        | Meaning                                                                                                                                                                        |
+| ------------ | ------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `kind`       | string  | always                         | `bolt11`, `sparkAddress`, or `bitcoinAddress`                                                                                                                                  |
+| `family`     | string  | always                         | the wallet family that pays it: `spark` for `bolt11` and `sparkAddress`, `bitcoin` else                                                                                        |
+| `normalized` | string  | always                         | the destination as the send routes take it: the invoice in lower case without a prefix, the Spark address, or the Bitcoin address in its canonical form (bech32 in lower case) |
+| `blockchain` | string  | for `bitcoinAddress`           | the blockchain id for `/v1/wallet/bitcoin/:blockchain/prepare`: the request's, or `Bitcoin`                                                                                    |
+| `amountSats` | integer | when the destination names one | for `bolt11` the amount of the invoice, for `bitcoinAddress` the `amount` of a BIP-21 URI                                                                                      |
+| `expiresAt`  | string  | for `bolt11`                   | when the invoice expires, ISO 8601                                                                                                                                             |
+
+What the input can be:
+
+- **A BOLT11 invoice** of Bitcoin mainnet (`lnbc...`), in all lower or all upper case, with or without the prefix
+  `lightning:` (any letter case): `kind` `bolt11`. The decoder (`src/spark/bolt11.ts`) is pure and checks the form
+  only: the bech32 checksum, the prefix, the amount, and that the tagged fields fill the data between the timestamp and
+  the signature exactly. It verifies no signature and asks for no field (payment hash, payment secret, features); the
+  SDK in the sync service does that when it prepares the payment, so an invoice this route accepts can still fail
+  there. `amountSats` is the invoice's amount; an invoice without an amount has none. BOLT11 counts millisatoshi: an
+  amount that is no whole number of sats is rounded up to the next sat (1500 millisatoshi answer 2). `expiresAt` is
+  the invoice's timestamp plus its expiry field `x` (the first one), 3600 seconds without one; an expiry of more than
+  100 years is held at 100 years.
+- **A Spark address** of mainnet (`spark1...`, lower case only, the rules of section "Spark addresses"), with or
+  without the prefix `lightning:`: `kind` `sparkAddress`, never with an amount.
+- **A Bitcoin address** on the network of `blockchain` (P2PKH, P2SH, P2WPKH, P2WSH, or P2TR): `kind`
+  `bitcoinAddress`.
+- **A BIP-21 URI**, `bitcoin:<address>?amount=<BTC>&lightning=<invoice>`; the scheme and the parameter names in any
+  letter case, values percent-decoded, unknown parameters ignored. When it carries a `lightning` invoice that a send
+  can still pay (a mainnet BOLT11 invoice that has not expired) and the spark family is on, the answer is that invoice
+  (Lightning first), with the invoice's own amount and never the `amount` of the URI; the address is then not looked
+  at. Otherwise the answer is the address, with `amount` converted to sats digit by digit (no floating point): up to
+  eight decimal places, further ones only zeros, at most 21 million BTC; an `amount` of zero counts as none. A URI
+  without an address (`bitcoin:?lightning=...`) answers what its `lightning` value is by the rules of this list.
+
+Errors, besides `WalletFeatureDisabled`, the session codes, `BadRequest`, and `EsploraNotConfigured`. All five are in
+the catalog `src/common/wallet-error-catalog.ts`, so the answer adds `userMessage` and `retryable` (section "Bitcoin
+on-chain"):
+
+| Code                      | Status | When                                                                                                                                                                                                                                                                                                 |
+| ------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DestinationUnrecognized` | 400    | the text is none of the above, or a BIP-21 URI that is malformed (an `amount` that is no exact number of sats, `amount` or `lightning` given twice, a value that cannot be percent-decoded, an address that is none)                                                                                 |
+| `DestinationUnsupported`  | 400    | recognised but not offered: an LNURL (`lnurl1...`, or a URI with the scheme `lnurlp`, `lnurlw`, `lnurlc`, or `keyauth`), a Lightning address (`name@domain`), a BOLT11 invoice or Spark address while `spark` is off, a Bitcoin address while `bitcoin` is off, a BIP-21 URI with a `req-` parameter |
+| `DestinationOtherNetwork` | 400    | a BOLT11 invoice of testnet, signet, or regtest (`lntb`, `lntbs`, `lnbcrt`), a Spark address of a test network (`sparkt`, `sparks`, `sparkrt`, `sparkl`), or a Bitcoin address that is valid on another Bitcoin network than `blockchain`                                                            |
+| `DestinationExpired`      | 400    | a mainnet BOLT11 invoice whose `expiresAt` is not in the future                                                                                                                                                                                                                                      |
+| `DestinationRateLimited`  | 429    | the account used its 60 requests of the last minute                                                                                                                                                                                                                                                  |
+
+The order of the checks for a Spark destination is: family off (`DestinationUnsupported`), other network
+(`DestinationOtherNetwork`), expired (`DestinationExpired`); for a Bitcoin address: no address at all
+(`DestinationUnrecognized`), family off (`DestinationUnsupported`), other network (`DestinationOtherNetwork`). Spark is
+off in every environment today ("Wallet families"), so an invoice or a Spark address answers `DestinationUnsupported`
+there, and a unified QR code answers its Bitcoin address.
+
+One source of truth: the classifiers are those of the routes that carry the payment out. A `bolt11` or `sparkAddress`
+answer is exactly what `POST /v1/wallet/spark/send` takes as `destination` (`readSparkInput`,
+`src/spark/spark-destination.ts`), and a `bitcoinAddress` answer exactly what
+`POST /v1/wallet/bitcoin/:blockchain/prepare` takes on that blockchain (`readDestination`,
+`src/bitcoin/bitcoin-network.ts`). This route does not check what only those routes can know: the balance, the dust
+limit, an address of the wallet itself, or whether the SDK can pay the invoice.
 
 ## Esplora proxy
 

@@ -18,6 +18,7 @@ import {
 } from '../bitcoin-service.fixtures';
 import { decodeSparkAddress } from '../../src/addresses/spark-address';
 import { VALID_SPARK_ADDRESS } from '../spark-address.fixtures';
+import { BOLT11_INVOICE } from '../spark/bolt11.fixtures';
 import { signSparkMessage } from '../spark-identity-proof.fixtures';
 import { allFamiliesOn } from '../wallet-families.fixtures';
 import {
@@ -686,6 +687,40 @@ function cases(context: Context): Case[] {
       path: '/v1/wallet/fiat',
       session: true,
       featureOff: 'fiatBalances',
+    },
+    // The destination check of the send field (feature destinationCheck, switched on for this test): it decodes its
+    // input and reads the family switches. A unified QR code runs the BIP-21 parser and the invoice decoder.
+    {
+      route: 'POST /v1/wallet/destination',
+      label: 'destination check',
+      status: 200,
+      method: 'POST',
+      path: '/v1/wallet/destination',
+      session: true,
+      json: { input: `bitcoin:${DESTINATION}?amount=0.001&lightning=${BOLT11_INVOICE}`, blockchain: 'BitcoinRegtest' },
+    },
+    // An LNURL and a Lightning address would need a lookup at a third-party server: refused, never looked up.
+    {
+      route: 'POST /v1/wallet/destination',
+      label: 'destination check of a Lightning address',
+      status: 400,
+      code: 'DestinationUnsupported',
+      method: 'POST',
+      path: '/v1/wallet/destination',
+      session: true,
+      json: { input: 'alice@lightning.example' },
+    },
+    // The same route with the `destinationCheck` feature switched off (stg and prd): refused before the session.
+    {
+      route: 'POST /v1/wallet/destination',
+      label: 'destination check while the destinationCheck feature is off',
+      status: 403,
+      code: 'WalletFeatureDisabled',
+      method: 'POST',
+      path: '/v1/wallet/destination',
+      session: true,
+      json: { input: 'alice@lightning.example' },
+      featureOff: 'destinationCheck',
     },
     {
       route: 'POST /v1/wallet/dfx-link/delete',

@@ -4,7 +4,8 @@
 // `1799120000000-PortfolioFiatHolding`), of the DFX history (migrations `1798950000000-DfxHistory` and
 // `1799130000000-HistoryPayoutKind`) and its business receipts and CoinTracking export, of the wallets
 // of an account (routes, migration `1799010000000-WalletManagement`), of the fiat balances (endpoint side in
-// test/fiat/, sync side in test/sync/dfx/, migration `1799100000000-FiatBalance`), and of the feature switches and
+// test/fiat/, sync side in test/sync/dfx/, migration `1799100000000-FiatBalance`), of the destination check
+// (test/destination/), and of the feature switches and
 // their guard (`test/wallet-features.spec.ts`), with 100 % coverage of these modules: `npm run test:sync`. The
 // `*.db-spec.ts` tests need a Postgres database that they wipe, named by SYNC_TEST_DATABASE_URL (docs/sync-service.md).
 // `npm test` runs the `*.spec.ts` tests as well, without the database.
@@ -36,6 +37,8 @@ module.exports = {
     // The fiat balances of the linked DFX account (endpoint side; the sync side is in test/sync/dfx/).
     '<rootDir>/test/fiat/**/*.spec.ts',
     '<rootDir>/test/fiat/**/*.db-spec.ts',
+    // The destination check of the send field.
+    '<rootDir>/test/destination/**/*.spec.ts',
     // The DFX account link and the merged history (endpoint side; the sync side is under test/sync/dfx/).
     '<rootDir>/test/dfx-history/**/*.spec.ts',
     // The pre-computed portfolio (sync job and routes).
@@ -107,6 +110,8 @@ module.exports = {
     // The fiat balances: the tables on the DFX link of the DFX history, and the route.
     'src/migrations/1799100000000-FiatBalance.ts',
     'src/fiat/**/*.ts',
+    // The destination check of the send field (its BOLT11 decoder is covered by `npm run test:spark`).
+    'src/destination/**/*.ts',
     // The pre-computed portfolio (endpoint side; the sync job is under src/sync/).
     'src/portfolio/**/*.ts',
     'src/migrations/1798800000000-PortfolioHistory.ts',

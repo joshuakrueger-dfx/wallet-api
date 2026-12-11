@@ -123,10 +123,12 @@ The heavy suites need a Postgres database. They are no required check and start 
   DFX history (its sync jobs, its routes, and the migrations `1798950000000-DfxHistory` and
   `1799130000000-HistoryPayoutKind`) with its business receipts and CoinTracking export, of the wallets of an account
   (routes, the shared plaintext detector, and the migration `1799010000000-WalletManagement`), and of the fiat balances
-  (their sync jobs, the route, and the migration `1799100000000-FiatBalance`), among them the grants of the two
+  (their sync jobs, the route, and the migration `1799100000000-FiatBalance`), and of the destination check
+  (`POST /v1/wallet/destination`, `src/destination/`), among them the grants of the two
   database roles, and 100 % coverage of their modules.
 - `npm run test:spark` (Spark tests; needs `SYNC_TEST_DATABASE_URL` as well): the Spark endpoints, their tables and
-  grants, and 100 % coverage of `src/spark/` and the Spark migration.
+  grants, and 100 % coverage of `src/spark/` (the BOLT11 decoder of the destination check included) and the Spark
+  migration.
 
 The A38 job inventory (`.github/a38.json`) and the required checks of `.github/pr-guard.json` cover only the four light
 checks; the three heavy suites are listed as exclusions there. The rule that decides which checks start when is the
@@ -835,7 +837,8 @@ The DFX feature configuration model of the DFX team rule set, and where this rep
    on, and `test/wallet-features.spec.ts` and the tests of each feature cover both positions
    (`test/dfx-history/dfx-history-http.spec.ts`, `test/sync/dfx/dfx-config.spec.ts`, `test/sync/dfx/dfx-module.spec.ts`
    for `dfxHistory`, `test/ultra-feature-guard.spec.ts` for `ultra`, `test/business-receipts/business-receipt-http.spec.ts`
-   for `businessReceipts`). Deviation: `GET /v1/wallet/history/:id/receipt` (on while `businessReceipts` and
+   for `businessReceipts`, `test/destination/destination-http.spec.ts` for `destinationCheck`, which has no sync job).
+   Deviation: `GET /v1/wallet/history/:id/receipt` (on while `businessReceipts` and
    `dfxHistory` are on) answers a chain entry with the chain receipt, and refuses it while `chainReceipts` is off (403
    `WalletFeatureDisabled`) or the `bitcoin` family is off (403 `WalletFamilyDisabled`) only after the session check,
    the receipt budget, the check of the query, and the read of the entry, because only the entry says whether it is a

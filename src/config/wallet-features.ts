@@ -9,6 +9,8 @@ import { ENVIRONMENT_CONFIGS } from './environments';
 //   need `dfxHistory`.
 // - `chainReceipts`: `GET /v1/wallet/bitcoin/:blockchain/transactions/:txid/receipt`, the PDF receipt of a chain
 //   transaction of the wallet (README.md, "GET transactions/:txid/receipt").
+// - `destinationCheck`: `POST /v1/wallet/destination`, what the text of a QR code, a paste or a manual entry is and
+//   which family pays it (README.md, "Destination").
 // - `dfxHistory`: the DFX account link and the merged history of chain and DFX business transactions
 //   (`/v1/wallet/dfx-link`, `/v1/wallet/history`; README.md, "DFX history"), and its sync jobs.
 // - `fiatBalances`: `GET /v1/wallet/fiat`, the EUR and CHF balances of the linked DFX account, and the sync job that
@@ -35,6 +37,7 @@ export const WALLET_FEATURES = [
   'assetList',
   'businessReceipts',
   'chainReceipts',
+  'destinationCheck',
   'dfxHistory',
   'fiatBalances',
   'hardwareWallets',

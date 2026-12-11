@@ -67,4 +67,9 @@ export const WalletErrors = {
   sparkDestinationUnsupported: () => walletError(400, 'SparkDestinationUnsupported'),
   sparkAmountRequired: () => walletError(400, 'SparkAmountRequired'),
   sparkInvoiceSendOpen: () => walletError(409, 'SparkInvoiceSendOpen'),
+  // `POST /v1/wallet/destination` (README.md, "Destination"); in the catalog, so each carries a sentence for the user.
+  destinationUnrecognized: () => walletError(400, 'DestinationUnrecognized'),
+  destinationUnsupported: () => walletError(400, 'DestinationUnsupported'),
+  destinationOtherNetwork: () => walletError(400, 'DestinationOtherNetwork'),
+  destinationExpired: () => walletError(400, 'DestinationExpired'),
 };

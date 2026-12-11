@@ -105,6 +105,27 @@ export const WALLET_ERROR_CATALOG: Readonly<Record<string, WalletErrorEntry>> = 
     userMessage: 'This address belongs to another Bitcoin network.',
     retryable: false,
   },
+  // The destination check of the send field (`POST /v1/wallet/destination`).
+  DestinationUnrecognized: {
+    userMessage: 'This is not a destination the wallet can pay. Please check what you scanned or entered.',
+    retryable: false,
+  },
+  DestinationUnsupported: {
+    userMessage: 'The wallet cannot pay this kind of destination yet.',
+    retryable: false,
+  },
+  DestinationOtherNetwork: {
+    userMessage: 'This destination belongs to another network.',
+    retryable: false,
+  },
+  DestinationExpired: {
+    userMessage: 'This invoice has expired. Please ask the recipient for a new one.',
+    retryable: false,
+  },
+  DestinationRateLimited: {
+    userMessage: 'Too many destinations were checked. Please try again in a minute.',
+    retryable: true,
+  },
   DestinationIsOwnAddress: {
     userMessage: 'This is an address of your own wallet.',
     retryable: false,
