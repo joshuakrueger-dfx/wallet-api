@@ -621,8 +621,9 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
   service: in server mode SDK `0.28.3` uses it only for `listFiatRates`, `listFiatCurrencies` and its cross-chain
   flows, and the sync service calls none of them (`test/sync/spark/spark-chain-service.spec.ts`; measured,
   [spark-spike.md](spark-spike.md), section 7). Fiat values of Spark amounts come from the endpoints out of
-  `price_quote` (`GET /v1/wallet/prices`). Before Spark is switched on, the transfer measurement of
-  [spark-spike.md](spark-spike.md), sections 7 and 8, is still open.
+  `price_quote` (`GET /v1/wallet/prices`). Owner's decision of 2026-12-11: because wallet-api serves the rates from
+  its own database, the fiat rates for Spark are done and do not block switching Spark on. The transfer measurement
+  of [spark-spike.md](spark-spike.md), sections 7 and 8, is still open and still blocks it.
 - **Storage.** `SPARK_STORAGE` holds the SDK's state, among it the preimages of Lightning payments and its session
   tokens. It must be a database of its own: the sync service refuses to start when it names the database of
   `SYNC_DATABASE_URL` or `DATABASE_URL`. Neither `wallet_api` nor `wallet_sync` needs access to it. All wallets share
