@@ -1,4 +1,5 @@
 import type { WalletEnvironment } from '../../config/environment';
+import { SPARK_NETWORK_PARAMETERS } from '../../spark/spark-network';
 import { SPARK_CHANNELS } from '../../spark/spark.store';
 import {
   DEFAULT_LISTEN_OPTIONS,
@@ -59,7 +60,7 @@ export function sparkModule(deps: SparkModuleDependencies = { loader: new SparkS
       loader: deps.loader,
       bridge,
       store,
-      chain: new SparkChainService(db),
+      chain: new SparkChainService(db, SPARK_NETWORK_PARAMETERS[spark.network].bitcoinBlockchain),
       log,
     });
     const listener = new DatabaseListener(

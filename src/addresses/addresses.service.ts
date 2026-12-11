@@ -5,6 +5,7 @@ import { walletError } from '../common/wallet-error';
 import { WalletFamilies, chainFamily } from '../config/wallet-families';
 import { PasskeyAddress } from '../entities/passkey-address.entity';
 import { SparkIdentityProofs } from '../spark/spark-identity-proof';
+import { SparkNetworkSetting } from '../spark/spark-network';
 import { UpsertAddressDto } from './addresses.dto';
 import { assertSparkAddress, decodeSparkAddress } from './spark-address';
 
@@ -16,18 +17,21 @@ export class AddressesService {
     private readonly dataSource: DataSource,
     private readonly families: WalletFamilies,
     private readonly sparkProofs: SparkIdentityProofs,
+    private readonly sparkNetwork: SparkNetworkSetting,
   ) {}
 
   async upsert(walletAccountId: string, dto: UpsertAddressDto) {
     // Defence in depth: AddressFamilyGuard already refuses this over HTTP; this keeps any other caller of the
     // service from writing an address of a family that is off.
     this.families.assertEnabled(chainFamily(dto.chain));
-    // A Spark address is checked before any database access: only a mainnet `spark1` address with the bare identity
-    // key is stored (400 `AddressInvalid` otherwise). Its identity is stored only with a proof that the device holds
-    // the key (docs/spark-spike.md, section 9): another user's public address alone is not enough.
+    // A Spark address is checked before any database access: only an address of the deployment's Spark network
+    // (`spark1` on mainnet, `sparkrt1` on regtest) with the bare identity key is stored (400 `AddressInvalid`
+    // otherwise, also for the other network). Its identity is stored only with a proof that the device holds the key
+    // (docs/spark-spike.md, section 9): another user's public address alone is not enough.
     if (dto.chain === 'spark') {
-      assertSparkAddress(dto.address);
-      const { identityPublicKey } = decodeSparkAddress(dto.address) as { identityPublicKey: string };
+      const { network } = this.sparkNetwork;
+      assertSparkAddress(dto.address, network);
+      const { identityPublicKey } = decodeSparkAddress(dto.address, network) as { identityPublicKey: string };
       await this.sparkProofs.verify(walletAccountId, 'address', identityPublicKey, {
         challenge: dto.challenge,
         signature: dto.signature,

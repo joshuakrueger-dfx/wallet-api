@@ -98,6 +98,14 @@ Optional variables:
 - `ESPLORA_BASE_URLS` and `ESPLORA_REGTEST_URL` are no longer read: no route forwards to Esplora (steps 3, 5, and 6
   of docs/sync-migration-plan.md). `BitcoinRegtest` is answered on `stg`, `dev`, and `loc` and answers 404
   `EsploraNotConfigured` on `prd`; the sync service reads the chain over Electrum (docs/sync-service.md).
+- `SPARK_NETWORK`: the Spark network of the deployment, `mainnet` (the default when it is unset or blank) or
+  `regtest`. It is a connection setting like the Bitcoin test networks, not a feature switch: it does not switch Spark
+  on (section "Wallet families"). `regtest` is play money and allowed only on `stg`, `dev`, and `loc`; `regtest` on
+  `prd` and any other value stop boot. The sync service reads the same variable
+  ([docs/sync-service.md](docs/sync-service.md), Spark) and must be given the same value. The endpoints accept only the
+  addresses and invoices of this network: `spark1...` and `lnbc...` on mainnet, `sparkrt1...` and `lnbcrt...` on
+  regtest (sections "Spark" and "Spark addresses"). The client learns it from `GET /v1/wallet/config`
+  (`sparkNetwork`).
 
 wallet-api does not read `WALLET_PRICE_URL`, `WALLET_PRICE_HOSTS`, `WALLET_PRICE_PROXY_ORIGIN`, or
 `WALLET_PRICE_HISTORY_URL`: since step 4 of the sync migration the sync service reads them and fills `price_quote` and
@@ -126,12 +134,15 @@ Wallet API decides which chain families the passkey wallet offers. The app shows
     "portfolioHistory": false,
     "ultra": false,
     "walletManagement": false
-  }
+  },
+  "sparkNetwork": "mainnet"
 }
 ```
 
 Every family is always present, as `true` (offered) or `false` (not offered), and so is every feature switch of
-`walletFeatures` (section "Features"). There is no other field.
+`walletFeatures` (section "Features"). `sparkNetwork` is always present as well, also while `spark` is off: `mainnet`
+or `regtest`, the value of `SPARK_NETWORK` ("Optional variables"). It is no switch; the device's Spark signer derives
+its keys for this network and accepts only its addresses and invoices. There is no other field.
 
 The switches are not environment variables. Each environment has its own file in this repository,
 `src/config/environments/<env>.ts`, selected by `ENVIRONMENT`. The process reads the file at boot. Every file must
@@ -317,7 +328,9 @@ address (`PUT /v1/wallet/addresses`) and starting a session each need a signatur
 `POST /v1/wallet/spark/identity-challenge` (the client contract is section 9 of
 [docs/spark-spike.md](docs/spark-spike.md)). An identity has at most one open session, across all accounts.
 
-A send goes to a mainnet Spark address (with an amount) or a mainnet BOLT11 invoice only; a Lightning address, an
+A send goes to a Spark address (with an amount) or a BOLT11 invoice of the deployment's Spark network only
+(`SPARK_NETWORK`: `spark1...` and `lnbc...` on mainnet, `sparkrt1...` and `lnbcrt...` on regtest); an address or
+invoice of the other network is refused like any other destination. A Lightning address, an
 LNURL or anything else is refused before a request is stored, because the SDK would have to ask a third-party server
 about it. An invoice has at most one send that is open or whose outcome is not known yet. A send runs `requested` → `prepared` (the sync service built the package) → `signed` (the device signed it)
 → `publishing` → `published`. It ends `refused` when the device declines the package, `expired` when it is not signed
@@ -346,22 +359,22 @@ lookup), then the session (401 without a valid session), then body and parameter
 
 Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, and validation errors:
 
-| Code                          | Status | When                                                                                    |
-| ----------------------------- | ------ | --------------------------------------------------------------------------------------- |
-| `SparkAddressMissing`         | 409    | the account has no stored Spark address, so no session can be started                   |
-| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                          |
-| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                   |
-| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails  |
-| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                   |
-| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                  |
-| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                            |
-| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step |
-| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                    |
-| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                |
-| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                      |
-| `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice         |
-| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                 |
-| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet                  |
+| Code                          | Status | When                                                                                                    |
+| ----------------------------- | ------ | ------------------------------------------------------------------------------------------------------- |
+| `SparkAddressMissing`         | 409    | the account has no stored Spark address of the deployment's Spark network, so no session can be started |
+| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                                          |
+| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                                   |
+| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails                  |
+| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                                   |
+| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                                  |
+| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                                            |
+| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step                 |
+| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                                    |
+| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                                |
+| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                                      |
+| `SparkDestinationUnsupported` | 400    | the destination is neither a Spark address nor a BOLT11 invoice of the deployment's Spark network       |
+| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                                 |
+| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet                                  |
 
 ## Esplora proxy
 
@@ -1547,17 +1560,19 @@ session, the budget, `currency`, `period`, then the stored price. Errors:
 ## Spark addresses
 
 `PUT /v1/wallet/addresses` with chain `spark` stores only a Spark address that the device can have derived. The rules
-are those of `decodeSparkAddress` in DFXswiss/packages. Spark runs on mainnet in every environment, so:
+are those of `decodeSparkAddress` in DFXswiss/packages, for the Spark network of the deployment (`SPARK_NETWORK`,
+"Optional variables"; mainnet unless set) and for that one only:
 
-- The address is bech32m with the prefix `spark1`, in lower case only, and exactly 68 characters long.
+- The address is bech32m, in lower case only: on mainnet with the prefix `spark1` and exactly 68 characters long, on
+  regtest with the prefix `sparkrt1` and exactly 70 characters long.
 - The payload is exactly the protobuf field 1 (`identity_public_key`) with a 33-byte compressed secp256k1 key (prefix
   `02` or `03`, an x coordinate of a curve point). No other field is allowed, so Spark invoices and signed payloads are
   refused.
 
 Anything else answers 400 `AddressInvalid` before any database access, including upper or mixed case, a bech32
-(BIP-173) checksum, a wrong checksum, the prefixes `sparkt`, `sparkrt`, `sparks`, `sparkl` and the legacy `sp1`, and a
-key that is not a compressed curve point. A body without an `address` string of 1 to 512 characters answers 400
-`BadRequest`. While the `spark` family is off, the route answers 403 `WalletFamilyDisabled` before this check.
+(BIP-173) checksum, a wrong checksum, the prefix of the other network (`sparkrt` on mainnet, `spark` on regtest), the
+prefixes `sparkt`, `sparks`, `sparkl` and the legacy `sp1`, and a key that is not a compressed curve point. A body
+without an `address` string of 1 to 512 characters answers 400 `BadRequest`. While the `spark` family is off, the route answers 403 `WalletFamilyDisabled` before this check.
 
 A valid address is stored only with a proof that the device holds its identity key: `challenge` and `signature` of a
 challenge with purpose `address` (section 9 of [docs/spark-spike.md](docs/spark-spike.md)); without them the route

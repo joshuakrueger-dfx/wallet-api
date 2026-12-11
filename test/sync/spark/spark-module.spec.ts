@@ -60,6 +60,50 @@ describe('Spark module of the sync service', () => {
     expect(loader.load).not.toHaveBeenCalled();
   });
 
+  it('gives the SDK the chain rows of the configured Spark network', async () => {
+    const tipOf = async (env: Record<string, string>) => {
+      // One live session, so the sessions job builds a wallet and hands the chain service to the SDK builder.
+      const db = new RecordingDb((sql) =>
+        sql.includes('FROM "spark_session"')
+          ? [{ wallet_account_id: '00000000-0000-4000-8000-000000000001', identity_public_key: `02${'aa'.repeat(32)}` }]
+          : [],
+      );
+      const built: { chain: { tipHeight(): Promise<number> } }[] = [];
+      const sdkModule = {
+        defaultServerConfig: (network: string) => ({ network }),
+        SdkBuilder: {
+          newWithSigner: () => {
+            const builder = {
+              withChainService: (chain: { tipHeight(): Promise<number> }) => {
+                built.push({ chain });
+                return builder;
+              },
+              withFiatService: () => builder,
+              withLnurlClient: () => builder,
+              withDefaultStorage: async () => builder,
+              build: async () => {
+                throw new Error('not built in this test');
+              },
+            };
+            return builder;
+          },
+        },
+      };
+      const module = await sparkModule({
+        loader: { load: async () => sdkModule } as unknown as SparkSdkLoader,
+        sparkEnabled: () => true,
+      })({ ...context(db), env });
+      await module.jobs[0].run();
+      await module.stop?.();
+      expect(built).toHaveLength(1);
+      db.calls.length = 0;
+      await built[0].chain.tipHeight().catch(() => undefined);
+      return db.calls.map((call) => call.params);
+    };
+    expect(await tipOf({ SPARK_BREEZ_API_KEY: 'k', SPARK_STORAGE: '/var/lib/spark' })).toEqual([['Bitcoin']]);
+    expect(await tipOf({ SPARK_STORAGE: '/var/lib/spark', SPARK_NETWORK: 'regtest' })).toEqual([['BitcoinRegtest']]);
+  });
+
   it('wakes the jobs and the waiting signer calls on the notifications of wallet-api', async () => {
     const listen = new FakeListenClient();
     const urls: string[] = [];

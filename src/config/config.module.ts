@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { SPARK_NETWORK_VARIABLE, SparkNetworkSetting, readSparkNetwork } from '../spark/spark-network';
 import { parseEnvironment } from './environment';
 import { RelyingPartyService } from './relying-party.service';
 import { WalletConfigController } from './wallet-config.controller';
@@ -20,14 +21,24 @@ export function createWalletFeatures(config: ConfigService): WalletFeatures {
   return new WalletFeatures(readWalletFeatures(parseEnvironment(config.get<string>('ENVIRONMENT'))));
 }
 
+// A connection setting, not a switch: the Spark network comes from SPARK_NETWORK (src/spark/spark-network.ts). An
+// unknown value, or regtest on prd, stops the application.
+export function createSparkNetworkSetting(config: ConfigService): SparkNetworkSetting {
+  const environment = parseEnvironment(config.get<string>('ENVIRONMENT'));
+  return new SparkNetworkSetting(
+    readSparkNetwork({ [SPARK_NETWORK_VARIABLE]: config.get<unknown>(SPARK_NETWORK_VARIABLE) }, environment),
+  );
+}
+
 @Module({
   controllers: [WalletConfigController],
   providers: [
     RelyingPartyService,
+    { provide: SparkNetworkSetting, inject: [ConfigService], useFactory: createSparkNetworkSetting },
     { provide: WalletFamilies, inject: [ConfigService], useFactory: createWalletFamilies },
     { provide: WalletLookups, inject: [ConfigService], useFactory: createWalletLookups },
     { provide: WalletFeatures, inject: [ConfigService], useFactory: createWalletFeatures },
   ],
-  exports: [RelyingPartyService, WalletFamilies, WalletLookups, WalletFeatures],
+  exports: [RelyingPartyService, WalletFamilies, WalletLookups, WalletFeatures, SparkNetworkSetting],
 })
 export class WalletConfigModule {}

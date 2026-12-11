@@ -1,5 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { ApiOkResponse, ApiProperty, ApiTags } from '@nestjs/swagger';
+import { SPARK_NETWORKS, SparkNetwork, SparkNetworkSetting } from '../spark/spark-network';
 import { WalletConfigResponse, WalletFamilies } from './wallet-families';
 import { WalletFeature, WalletFeatures } from './wallet-features';
 
@@ -62,7 +63,10 @@ class WalletFeaturesDto {
   walletManagement: boolean;
 }
 
-export type WalletConfigAnswer = WalletConfigResponse & { features: Record<WalletFeature, boolean> };
+export type WalletConfigAnswer = WalletConfigResponse & {
+  features: Record<WalletFeature, boolean>;
+  sparkNetwork: SparkNetwork;
+};
 
 class WalletConfigDto implements WalletConfigAnswer {
   @ApiProperty({ type: WalletFamiliesDto })
@@ -70,6 +74,15 @@ class WalletConfigDto implements WalletConfigAnswer {
 
   @ApiProperty({ type: WalletFeaturesDto })
   features: WalletFeaturesDto;
+
+  @ApiProperty({
+    description:
+      'The Spark network of this deployment: the device signer derives its keys for it and accepts only its ' +
+      'addresses (spark1 or sparkrt1) and invoices (lnbc or lnbcrt). Present also while the spark family is off.',
+    enum: SPARK_NETWORKS,
+    example: 'mainnet',
+  })
+  sparkNetwork: SparkNetwork;
 }
 
 @ApiTags('config')
@@ -78,12 +91,18 @@ export class WalletConfigController {
   constructor(
     private readonly families: WalletFamilies,
     private readonly features: WalletFeatures,
+    private readonly spark: SparkNetworkSetting,
   ) {}
 
-  // Public: the app shows exactly the families and features that are true here.
+  // Public: the app shows exactly the families and features that are true here, and its Spark signer follows the
+  // network named here.
   @Get()
   @ApiOkResponse({ type: WalletConfigDto })
   get(): WalletConfigAnswer {
-    return { ...this.families.toResponse(), features: this.features.toResponse() };
+    return {
+      ...this.families.toResponse(),
+      features: this.features.toResponse(),
+      sparkNetwork: this.spark.network,
+    };
   }
 }

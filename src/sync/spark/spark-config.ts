@@ -1,19 +1,25 @@
 import { WalletEnvironment } from '../../config/environment';
 import { readWalletFamilies } from '../../config/wallet-families';
+import { SPARK_NETWORK_PARAMETERS, SparkNetwork, readSparkNetwork } from '../../spark/spark-network';
 import { SPARK_SESSION_LIVE_SECONDS } from '../../spark/spark-session';
 import { Env, integerVariable, requireVariable } from '../config';
 
 /**
  * Configuration of the Spark part of the sync service (docs/spark-spike.md, step S2). It runs only while the spark
- * family of the environment is on (`src/config/environments/<env>.ts`, off everywhere today); then the Breez API key and
- * the SDK storage are required. Nothing has a default that points at a server.
+ * family of the environment is on (`src/config/environments/<env>.ts`, off everywhere today); then the SDK storage is
+ * required, and on mainnet the Breez API key. Nothing has a default that points at a server. The Spark network
+ * (`SPARK_NETWORK`, `src/spark/spark-network.ts`) is checked in every case.
  */
 export type SparkSyncConfig =
   | { enabled: false }
   | {
       enabled: true;
-      /** Breez API key; read only by the sync service, never by wallet-api or a client. */
-      apiKey: string;
+      /** The network the SDK is built for; wallet-api reads the same variable for its checks. */
+      network: SparkNetwork;
+      /**
+       * Breez API key; read only by the sync service, never by wallet-api or a client. Mainnet only: regtest takes none.
+       */
+      apiKey: string | undefined;
       /**
        * Where the SDK keeps its state: a `postgres://` URL (SDK's Postgres storage) or a directory. The SDK stores the
        * preimages of Lightning payments there, so it must be a database of its own (see `readSparkSyncConfig`).
@@ -72,16 +78,22 @@ export function readSparkSyncConfig(
   environment: WalletEnvironment,
   sparkEnabled: (environment: WalletEnvironment) => boolean = (name) => readWalletFamilies(name).spark,
 ): SparkSyncConfig {
+  // Read also while the family is off, so a wrong network stops boot in every deployment, as it does in wallet-api.
+  const network = readSparkNetwork(env, environment);
   if (!sparkEnabled(environment)) {
     return { enabled: false };
   }
-  const apiKey = requireVariable(env, 'SPARK_BREEZ_API_KEY');
+  // Regtest takes no key, and the key of the mainnet account is never read for it.
+  const apiKey = SPARK_NETWORK_PARAMETERS[network].apiKeyRequired
+    ? requireVariable(env, 'SPARK_BREEZ_API_KEY')
+    : undefined;
   const storage = requireVariable(env, 'SPARK_STORAGE');
   assertOwnStorage(env, storage);
   // Operators refuse a login answer after one minute (docs/spark-spike.md, section 4): the device gets at most 50 s.
   const loginSignTimeoutMs = integerVariable(env, 'SPARK_LOGIN_SIGN_TIMEOUT_SECONDS', 30, 5, 50) * 1000;
   return {
     enabled: true,
+    network,
     apiKey,
     storage: /^postgres(ql)?:\/\//.test(storage)
       ? { kind: 'postgres', url: storage }

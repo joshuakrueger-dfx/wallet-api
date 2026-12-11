@@ -58,6 +58,7 @@ describe('Spark sync configuration', () => {
   it('reads the defaults once the family is on', () => {
     expect(readSparkSyncConfig(required, 'stg', on)).toEqual({
       enabled: true,
+      network: 'mainnet',
       apiKey: 'key',
       storage: { kind: 'postgres', url: 'postgres://spark@db/spark' },
       sessionLiveSeconds: 60,
@@ -111,6 +112,56 @@ describe('Spark sync configuration', () => {
     ],
   ])('refuses an incomplete or shared configuration %#', (env, message) => {
     expect(() => readSparkSyncConfig(env, 'prd', on)).toThrow(message);
+  });
+
+  it('builds for mainnet with the API key unless SPARK_NETWORK says otherwise', () => {
+    for (const environment of ['loc', 'dev', 'stg', 'prd'] as const) {
+      expect(readSparkSyncConfig(required, environment, on)).toMatchObject({ network: 'mainnet', apiKey: 'key' });
+      expect(readSparkSyncConfig({ ...required, SPARK_NETWORK: 'mainnet' }, environment, on)).toMatchObject({
+        network: 'mainnet',
+        apiKey: 'key',
+      });
+      expect(() => readSparkSyncConfig({ SPARK_STORAGE: 'x', SPARK_NETWORK: 'mainnet' }, environment, on)).toThrow(
+        'SPARK_BREEZ_API_KEY is required',
+      );
+    }
+  });
+
+  it.each(['loc', 'dev', 'stg'] as const)(
+    'builds for regtest on %s without an API key, and reads none',
+    (environment) => {
+      const storage = { SPARK_STORAGE: '/var/lib/spark', SPARK_NETWORK: 'regtest' };
+      expect(readSparkSyncConfig(storage, environment, on)).toMatchObject({
+        enabled: true,
+        network: 'regtest',
+        apiKey: undefined,
+      });
+      // The key of the mainnet account never reaches a regtest SDK instance.
+      expect(readSparkSyncConfig({ ...storage, SPARK_BREEZ_API_KEY: 'key' }, environment, on)).toMatchObject({
+        network: 'regtest',
+        apiKey: undefined,
+      });
+      // The storage stays required.
+      expect(() => readSparkSyncConfig({ SPARK_NETWORK: 'regtest' }, environment, on)).toThrow(
+        'SPARK_STORAGE is required',
+      );
+    },
+  );
+
+  it('stops boot for regtest on prd and for an unknown network, also while the spark family is off', () => {
+    for (const sparkEnabled of [on, () => false]) {
+      expect(() => readSparkSyncConfig({ ...required, SPARK_NETWORK: 'regtest' }, 'prd', sparkEnabled)).toThrow(
+        'SPARK_NETWORK: regtest is not allowed when ENVIRONMENT is prd',
+      );
+      for (const environment of ['loc', 'dev', 'stg', 'prd'] as const) {
+        expect(() => readSparkSyncConfig({ ...required, SPARK_NETWORK: 'testnet' }, environment, sparkEnabled)).toThrow(
+          'SPARK_NETWORK must be one of mainnet, regtest',
+        );
+      }
+    }
+    // With the real switches (spark off everywhere today) as well.
+    expect(() => readSparkSyncConfig({ SPARK_NETWORK: 'regtest' }, 'prd')).toThrow('regtest is not allowed');
+    expect(readSparkSyncConfig({ SPARK_NETWORK: 'regtest' }, 'stg')).toEqual({ enabled: false });
   });
 
   it('accepts a storage database of its own next to the other databases', () => {

@@ -1,3 +1,4 @@
+import { SparkNetwork, readSparkNetwork } from '../spark/spark-network';
 import { WalletFamilySwitches, readWalletFamilies } from './wallet-families';
 import { readWalletFeatures } from './wallet-features';
 import { readWalletLookups } from './wallet-lookups';
@@ -19,6 +20,8 @@ export type WalletRuntimeConfig = {
   sessionSecret: string;
   port: number;
   walletFamilies: WalletFamilySwitches;
+  /** The Spark network of the deployment (`SPARK_NETWORK`): `mainnet` unless set, `regtest` never on `prd`. */
+  sparkNetwork: SparkNetwork;
 };
 
 export function readWalletRuntimeConfig(env: NodeJS.ProcessEnv = process.env): WalletRuntimeConfig {
@@ -38,7 +41,8 @@ export function readWalletRuntimeConfig(env: NodeJS.ProcessEnv = process.env): W
   const walletFamilies = readWalletFamilies(environment);
   readWalletLookups(environment);
   readWalletFeatures(environment);
-  return { environment, databaseUrl, sessionSecret, port: parsedPort, walletFamilies };
+  const sparkNetwork = readSparkNetwork(env, environment);
+  return { environment, databaseUrl, sessionSecret, port: parsedPort, walletFamilies, sparkNetwork };
 }
 
 export function isKnownEnvironment(value: unknown): value is WalletEnvironment {
@@ -50,6 +54,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   readWalletFamilies(environment);
   readWalletLookups(environment);
   readWalletFeatures(environment);
+  readSparkNetwork(config, environment);
   if (typeof config.DATABASE_URL !== 'string' || config.DATABASE_URL.length === 0) {
     throw new Error('DATABASE_URL is required');
   }

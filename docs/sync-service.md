@@ -568,9 +568,16 @@ accounts works through them in batches of 100 per run, the job running again at 
 The Spark part (`src/sync/spark/`, [spark-spike.md](spark-spike.md), step S2) runs only while the spark family of the
 environment is on (`src/config/environments/<env>.ts`; off everywhere today). Then:
 
-- **SDK.** Breez SDK Spark `0.28.3` (Node build) in server mode (`defaultServerConfig`, no background work), mainnet in
-  every environment. One instance per wallet whose device holds a live session (`spark_session`, seen within the 60 s
-  that the endpoints use as well, `src/spark/spark-session.ts`); it is closed when the session ends, once its current
+- **Network.** `SPARK_NETWORK` names the Spark network the SDK is built for: `mainnet` (the default when it is unset or
+  blank) or `regtest`, the hosted Spark regtest with play money (addresses `sparkrt1...`, invoices `lnbcrt...`).
+  `regtest` is allowed only on `stg`, `dev`, and `loc`; `regtest` on `prd` and any other value stop the sync service
+  at boot, also while the spark family is off. It is a connection setting like `SYNC_BITCOIN_BLOCKCHAINS`, not a
+  feature switch, and wallet-api reads the same variable for its address and destination checks
+  (`src/spark/spark-network.ts`; README.md, "Optional variables"): both processes must be given the same value. Every
+  hosted production setup stays on mainnet.
+- **SDK.** Breez SDK Spark `0.28.3` (Node build) in server mode (`defaultServerConfig`, no background work), built for
+  the network of `SPARK_NETWORK`. One instance per wallet whose device holds a live session (`spark_session`, seen
+  within the 60 s that the endpoints use as well, `src/spark/spark-session.ts`); it is closed when the session ends, once its current
   work is done. At most `SPARK_MAX_PARALLEL_OPENS` wallets build their instance at the same time; the steps of an open
   that wait for the device (the operator login when private mode is turned on, at every open) run on the wallet's own
   queue, so a device that does not answer delays only its own wallet. At most `SPARK_MAX_OPEN_WALLETS` instances exist
@@ -613,10 +620,17 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
   account (the open cap of the endpoints) and in turns: every account's oldest request first, then every account's
   second, and so on. The endpoints check that cap under a lock per account, so requests that arrive at the same time
   cannot pass it together.
-- **What the SDK reaches.** The Spark operators, the SSP and Breez (with the API key), nothing else. Its chain service
-  is the sync service's own (`src/sync/spark/spark-chain-service.ts`): tip and fee rates from `btc_chain_tip` and
-  `btc_fee_estimate` of `Bitcoin`, every other chain lookup refused, so Spark's on-chain deposits and withdrawals stay
-  off. The fiat service and the LNURL client refuse every call, and the SDK's external input parsers are off: wallet-api
+- **What the SDK reaches.** The Spark operators, the SSP and Breez (on mainnet with the API key; on regtest the SDK
+  gets no key, and `SPARK_BREEZ_API_KEY` is not read), nothing else. Its chain service is the sync service's own
+  (`src/sync/spark/spark-chain-service.ts`): tip and fee rates from `btc_chain_tip` and `btc_fee_estimate` of the
+  Bitcoin chain of the Spark network (`Bitcoin` on mainnet, `BitcoinRegtest` on regtest), every other chain lookup
+  refused, so Spark's on-chain deposits and withdrawals stay off. On regtest those rows are not the chain the Spark network settles on: the hosted Spark regtest runs on a
+  regtest chain of its operator, while `BitcoinRegtest` is the chain of the sync service's own regtest node. That is
+  harmless as long as the on-chain parts are off: measured with SDK `0.28.3` on the hosted regtest through
+  `buildSparkSdk` and this chain service, opening a wallet, a sync, a BOLT11 invoice, a Spark address and preparing a
+  send to each made no call of the chain service at all, with and without `BitcoinRegtest` rows. Spark's on-chain
+  parts must not be switched on for regtest with these rows. The fiat service and the LNURL client refuse every call,
+  and the SDK's external input parsers are off: wallet-api
   accepts only Spark addresses and BOLT11 invoices as send destinations. Before Spark is switched on, fiat rates for
   Spark (from the sync service's own price rows) are still open.
 - **Storage.** `SPARK_STORAGE` holds the SDK's state, among it the preimages of Lightning payments and its session
@@ -652,19 +666,20 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
 - **Wire format** of SDK values in the tables: a `Uint8Array` is `{"$bytes":"<hex>"}`, a `bigint` is
   `{"$bigint":"<decimal>"}` (`src/sync/spark/spark-codec.ts`; the device uses the same).
 
-| Variable                           | Required         | Meaning                                                                                                                                                            |
-| ---------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `SPARK_BREEZ_API_KEY`              | when spark is on | Breez API key; only the sync service reads it                                                                                                                      |
-| `SPARK_STORAGE`                    | when spark is on | `postgres://` URL of the SDK's own database, or a directory                                                                                                        |
-| `SPARK_MAX_PARALLEL_OPENS`         | no               | wallets that may build their instance at the same time, 4 (1 to 32)                                                                                                |
-| `SPARK_MAX_OPEN_WALLETS`           | no               | SDK instances that may exist at the same time, 200 (1 to 10000)                                                                                                    |
-| `SPARK_SESSION_INTERVAL_SECONDS`   | no               | interval of `spark.sessions`, 5                                                                                                                                    |
-| `SPARK_SYNC_INTERVAL_SECONDS`      | no               | interval of `spark.sync`, 30                                                                                                                                       |
-| `SPARK_REQUEST_INTERVAL_SECONDS`   | no               | interval of `spark.requests`, 2                                                                                                                                    |
-| `SPARK_SIGN_TIMEOUT_SECONDS`       | no               | wait for the device's answer to a sign request, 60                                                                                                                 |
-| `SPARK_LOGIN_SIGN_TIMEOUT_SECONDS` | no               | the same for the operator login, 30 (at most 50)                                                                                                                   |
-| `SPARK_PACKAGE_LIFETIME_SECONDS`   | no               | how long a prepared send package may be signed and published, 300                                                                                                  |
-| `SPARK_REQUEST_TIMEOUT_SECONDS`    | no               | a receive or send request not taken up by an open wallet fails after this (`no-session`), also while its session is live and its wallet waits for an instance, 600 |
+| Variable                           | Required                     | Meaning                                                                                                                                                            |
+| ---------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SPARK_NETWORK`                    | no                           | `mainnet` (default) or `regtest`; `regtest` only on `stg`, `dev`, and `loc`; checked also while spark is off; wallet-api reads the same variable                   |
+| `SPARK_BREEZ_API_KEY`              | when spark is on, on mainnet | Breez API key; only the sync service reads it, and not on regtest                                                                                                  |
+| `SPARK_STORAGE`                    | when spark is on             | `postgres://` URL of the SDK's own database, or a directory                                                                                                        |
+| `SPARK_MAX_PARALLEL_OPENS`         | no                           | wallets that may build their instance at the same time, 4 (1 to 32)                                                                                                |
+| `SPARK_MAX_OPEN_WALLETS`           | no                           | SDK instances that may exist at the same time, 200 (1 to 10000)                                                                                                    |
+| `SPARK_SESSION_INTERVAL_SECONDS`   | no                           | interval of `spark.sessions`, 5                                                                                                                                    |
+| `SPARK_SYNC_INTERVAL_SECONDS`      | no                           | interval of `spark.sync`, 30                                                                                                                                       |
+| `SPARK_REQUEST_INTERVAL_SECONDS`   | no                           | interval of `spark.requests`, 2                                                                                                                                    |
+| `SPARK_SIGN_TIMEOUT_SECONDS`       | no                           | wait for the device's answer to a sign request, 60                                                                                                                 |
+| `SPARK_LOGIN_SIGN_TIMEOUT_SECONDS` | no                           | the same for the operator login, 30 (at most 50)                                                                                                                   |
+| `SPARK_PACKAGE_LIFETIME_SECONDS`   | no                           | how long a prepared send package may be signed and published, 300                                                                                                  |
+| `SPARK_REQUEST_TIMEOUT_SECONDS`    | no                           | a receive or send request not taken up by an open wallet fails after this (`no-session`), also while its session is live and its wallet waits for an instance, 600 |
 
 ## Fiat balances
 

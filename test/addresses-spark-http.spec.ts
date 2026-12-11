@@ -47,7 +47,9 @@ describe('PUT /v1/wallet/addresses with chain spark', () => {
         { provide: SessionAccountService, useValue: accounts },
         {
           provide: AddressesService,
-          useValue: new AddressesService(repository as any, dataSource as any, families, proofs),
+          useValue: new AddressesService(repository as any, dataSource as any, families, proofs, {
+            network: 'mainnet',
+          }),
         },
         SessionGuard,
         AddressFamilyGuard,
@@ -87,7 +89,7 @@ describe('PUT /v1/wallet/addresses with chain spark', () => {
     expect(proofs.verify).toHaveBeenCalledWith(
       'account',
       'address',
-      (decodeSparkAddress(address) as { identityPublicKey: string }).identityPublicKey,
+      (decodeSparkAddress(address, 'mainnet') as { identityPublicKey: string }).identityPublicKey,
       ANY_SPARK_PROOF,
     );
     expect(dataSource.transaction).toHaveBeenCalledTimes(1);

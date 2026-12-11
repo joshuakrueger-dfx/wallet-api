@@ -100,9 +100,6 @@ export interface SdkModule {
   };
 }
 
-/** Spark runs on mainnet in every DFX environment (D28); there is no Spark testnet. */
-export const SPARK_NETWORK = 'mainnet';
-
 export type SdkImport = () => Promise<unknown>;
 
 /** The one place the SDK is loaded (`@breeztech/breez-sdk-spark`, pinned in package.json). */

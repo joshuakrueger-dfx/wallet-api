@@ -1,14 +1,16 @@
 import { HttpException } from '@nestjs/common';
 import { decodeSparkAddress } from '../../src/addresses/spark-address';
+import type { SparkNetwork } from '../../src/spark/spark-network';
 import { SPARK_LIMITS, SparkService } from '../../src/spark/spark.service';
 import type { SparkStore } from '../../src/spark/spark.store';
-import { VALID_SPARK_ADDRESS } from '../spark-address.fixtures';
+import { KEY_G, VALID_SPARK_ADDRESS, encodeSpark, sparkPayload } from '../spark-address.fixtures';
 import { signSparkMessage } from '../spark-identity-proof.fixtures';
-import { BOLT11_INVOICE } from './bolt11.fixtures';
+import { BOLT11_INVOICE, BOLT11_REGTEST_INVOICE } from './bolt11.fixtures';
 
 const ACCOUNT = '00000000-0000-4000-8000-000000000001';
 const ID = '00000000-0000-4000-8000-000000000002';
-const IDENTITY = (decodeSparkAddress(VALID_SPARK_ADDRESS) as { identityPublicKey: string }).identityPublicKey;
+const IDENTITY = (decodeSparkAddress(VALID_SPARK_ADDRESS, 'mainnet') as { identityPublicKey: string })
+  .identityPublicKey;
 const NOW = Date.parse('2026-12-01T12:00:00.000Z');
 const AT = new Date(NOW - 1000);
 
@@ -51,11 +53,12 @@ function fakeStore(): FakeStore {
   };
 }
 
-function setup(clock: { now: number } = { now: NOW }) {
+function setup(clock: { now: number } = { now: NOW }, network: SparkNetwork = 'mainnet') {
   const store = fakeStore();
   const sleeps: number[] = [];
   const service = new SparkService(
     store as unknown as SparkStore,
+    network,
     () => clock.now,
     async (ms) => {
       sleeps.push(ms);
@@ -168,6 +171,28 @@ describe('SparkService sessions', () => {
       code: 'SparkAddressMissing',
     });
     expect(store.upsertSession).not.toHaveBeenCalled();
+  });
+
+  it('counts a stored Spark address of the other network as missing', async () => {
+    const regtestAddress = encodeSpark(sparkPayload(KEY_G), 'sparkrt');
+    // A mainnet deployment whose stored address is a regtest one.
+    const mainnet = setup();
+    mainnet.store.storedSparkAddress.mockResolvedValue(regtestAddress);
+    expect(await code(mainnet.service.startSession(ACCOUNT, IDENTITY, await sessionProof(mainnet.service)))).toEqual({
+      status: 409,
+      code: 'SparkAddressMissing',
+    });
+    expect(mainnet.store.upsertSession).not.toHaveBeenCalled();
+    // A regtest deployment: the mainnet address is missing, the regtest one starts the session.
+    const regtest = setup({ now: NOW }, 'regtest');
+    expect(await code(regtest.service.startSession(ACCOUNT, IDENTITY, await sessionProof(regtest.service)))).toEqual({
+      status: 409,
+      code: 'SparkAddressMissing',
+    });
+    expect(regtest.store.upsertSession).not.toHaveBeenCalled();
+    regtest.store.storedSparkAddress.mockResolvedValue(regtestAddress);
+    await regtest.service.startSession(ACCOUNT, IDENTITY, await sessionProof(regtest.service));
+    expect(regtest.store.upsertSession).toHaveBeenCalledWith(ACCOUNT, IDENTITY);
   });
 
   it('refuses a session for another identity', async () => {
@@ -481,6 +506,36 @@ describe('SparkService payments, receive and send', () => {
     );
   });
 
+  it('creates a send request only for the Spark network of the deployment', async () => {
+    const regtestAddress = encodeSpark(sparkPayload(KEY_G), 'sparkrt');
+    const regtest = setup({ now: NOW }, 'regtest');
+    regtest.store.createSend.mockResolvedValue(sendRow);
+    await regtest.service.createSend(ACCOUNT, { destination: BOLT11_REGTEST_INVOICE.toUpperCase() });
+    expect(regtest.store.createSend).toHaveBeenLastCalledWith(
+      ACCOUNT,
+      { destination: BOLT11_REGTEST_INVOICE, amountSats: null },
+      SPARK_LIMITS.maxOpenRequests,
+    );
+    await regtest.service.createSend(ACCOUNT, { destination: regtestAddress, amountSats: 5 });
+    expect(regtest.store.createSend).toHaveBeenLastCalledWith(
+      ACCOUNT,
+      { destination: regtestAddress, amountSats: 5 },
+      SPARK_LIMITS.maxOpenRequests,
+    );
+    expect(regtest.store.createSend).toHaveBeenCalledTimes(2);
+    const unsupported = { status: 400, code: 'SparkDestinationUnsupported' };
+    // The other network is refused on both sides, before a request is stored.
+    for (const destination of [BOLT11_INVOICE, VALID_SPARK_ADDRESS]) {
+      expect(await code(regtest.service.createSend(ACCOUNT, { destination, amountSats: 5 }))).toEqual(unsupported);
+    }
+    expect(regtest.store.createSend).toHaveBeenCalledTimes(2);
+    const mainnet = setup();
+    for (const destination of [BOLT11_REGTEST_INVOICE, regtestAddress]) {
+      expect(await code(mainnet.service.createSend(ACCOUNT, { destination, amountSats: 5 }))).toEqual(unsupported);
+    }
+    expect(mainnet.store.createSend).not.toHaveBeenCalled();
+  });
+
   it('refuses a second unsettled send to the same invoice', async () => {
     const { service, store } = setup();
     store.createSend.mockResolvedValue(undefined);
@@ -580,7 +635,7 @@ describe('SparkService defaults', () => {
   it('uses the real clock and pause when none is given', async () => {
     const store = fakeStore();
     store.pendingSignRequests.mockResolvedValueOnce([]).mockResolvedValue([signRequest]);
-    const service = new SparkService(store as unknown as SparkStore);
+    const service = new SparkService(store as unknown as SparkStore, 'mainnet');
     await expect(service.signRequests(ACCOUNT, 1)).resolves.toMatchObject({ requests: [{ id: ID }] });
   });
 });

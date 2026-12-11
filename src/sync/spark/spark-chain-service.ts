@@ -1,9 +1,6 @@
 import type { Queryable } from '../database';
 import type { SdkChainService, SdkFiatService, SdkRecommendedFees, SdkRestClient } from './sdk-port';
 
-/** The Bitcoin mainnet rows of the sync service's own chain data (Electrum on DFX nodes). */
-export const SPARK_CHAIN_BLOCKCHAIN = 'Bitcoin';
-
 /** Fee estimates older than this are not handed to the SDK. */
 export const SPARK_MAX_FEE_AGE_MS = 30 * 60_000;
 
@@ -42,12 +39,19 @@ export class SparkChainService implements SdkChainService {
   readonly getOutspend = unavailable('outspend lookup');
   readonly broadcastTransaction = unavailable('broadcast');
 
-  constructor(private readonly db: Queryable) {}
+  /**
+   * `blockchain` names the rows of the sync service's own chain data (Electrum on DFX nodes) that belong to the Spark
+   * network: `Bitcoin` on mainnet, `BitcoinRegtest` on regtest (`SPARK_NETWORK_PARAMETERS`).
+   */
+  constructor(
+    private readonly db: Queryable,
+    private readonly blockchain: string,
+  ) {}
 
   async tipHeight(): Promise<number> {
     const [row] = await this.db.query<{ height: number }>(
       `SELECT "height" FROM "btc_chain_tip" WHERE "blockchain" = $1`,
-      [SPARK_CHAIN_BLOCKCHAIN],
+      [this.blockchain],
     );
     if (!row) {
       throw new SparkLookupUnavailableError('chain tip');
@@ -59,7 +63,7 @@ export class SparkChainService implements SdkChainService {
     const [row] = await this.db.query<{ estimates: Record<string, number>; age_ms: number }>(
       `SELECT "estimates", (extract(epoch FROM now() - "synced_at") * 1000)::double precision AS "age_ms"
        FROM "btc_fee_estimate" WHERE "blockchain" = $1`,
-      [SPARK_CHAIN_BLOCKCHAIN],
+      [this.blockchain],
     );
     if (!row || row.age_ms > SPARK_MAX_FEE_AGE_MS) {
       throw new SparkLookupUnavailableError('fee estimate');

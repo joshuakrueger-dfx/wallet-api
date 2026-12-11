@@ -791,7 +791,9 @@ differ outside these files, for example the test networks: the sync service may 
 `BitcoinRegtest` on every environment but `prd` (the list `ALLOWED` in `src/sync/bitcoin/bitcoin-config.ts`; which
 blockchains it syncs is set by `SYNC_BITCOIN_BLOCKCHAINS`), and wallet-api answers
 `BitcoinRegtest` only on `stg`, `dev`, and `loc` (`src/bitcoin/chain/chain-networks.ts`, README.md "Optional
-variables"). A test on Staging covers the feature configuration of Production, not its networks.
+variables"). The Spark network is such a connection setting too: `SPARK_NETWORK` (`mainnet` by default, `regtest` only
+on `stg`, `dev`, and `loc`, refused at boot on `prd`; `src/spark/spark-network.ts`), read by wallet-api and by the sync
+service, each through its own configuration; it never switches Spark on. A test on Staging covers the feature configuration of Production, not its networks.
 
 The DFX feature configuration model of the DFX team rule set, and where this repository stands:
 

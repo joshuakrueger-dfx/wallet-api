@@ -74,7 +74,9 @@ function addressesWith(families: WalletFamilies) {
     ),
   };
   return {
-    service: new AddressesService(repository as any, dataSource as any, families, acceptingSparkProofs()),
+    service: new AddressesService(repository as any, dataSource as any, families, acceptingSparkProofs(), {
+      network: 'mainnet',
+    }),
     repository,
     dataSource,
   };
@@ -289,6 +291,7 @@ describe('GET /v1/wallet/config', () => {
     await expect(response.json()).resolves.toEqual({
       families: { bitcoin: true, spark: false, evm: false },
       features: Object.fromEntries(WALLET_FEATURES.map((feature) => [feature, false])),
+      sparkNetwork: 'mainnet',
     });
   });
 

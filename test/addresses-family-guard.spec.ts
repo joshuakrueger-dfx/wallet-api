@@ -44,7 +44,9 @@ describe('PUT /v1/wallet/addresses family refusal', () => {
         { provide: SessionAccountService, useValue: accounts },
         {
           provide: AddressesService,
-          useValue: new AddressesService(repository as any, dataSource as any, families, acceptingSparkProofs()),
+          useValue: new AddressesService(repository as any, dataSource as any, families, acceptingSparkProofs(), {
+            network: 'mainnet',
+          }),
         },
         SessionGuard,
         AddressFamilyGuard,

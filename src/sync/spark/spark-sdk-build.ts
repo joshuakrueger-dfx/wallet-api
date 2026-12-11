@@ -6,7 +6,7 @@ import type { SparkSyncConfig } from './spark-config';
 type EnabledConfig = Extract<SparkSyncConfig, { enabled: true }>;
 
 export type SparkSdkBuild = {
-  /** `mainnet` in every DFX environment (SPARK_NETWORK); the tests build offline on `regtest`, which needs no key. */
+  /** The Spark network of the deployment (`SPARK_NETWORK`): `mainnet`, or `regtest`, which needs no key. */
   network: string;
   apiKey?: string;
   storage: EnabledConfig['storage'];

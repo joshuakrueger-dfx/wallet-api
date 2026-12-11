@@ -1,12 +1,5 @@
 import type { SyncLogger } from '../logger';
-import {
-  SPARK_NETWORK,
-  SdkChainService,
-  SdkInstance,
-  SdkPayment,
-  SdkUnsignedPackage,
-  SparkSdkLoader,
-} from './sdk-port';
+import { SdkChainService, SdkInstance, SdkPayment, SdkUnsignedPackage, SparkSdkLoader } from './sdk-port';
 import {
   SESSION_JOB,
   SignBridge,
@@ -401,7 +394,7 @@ export class SparkWallets {
       await this.deps.store.setWalletState(accountId, { status: 'connecting' });
       const module = await this.deps.loader.load();
       sdk = await buildSparkSdk(module, {
-        network: SPARK_NETWORK,
+        network: this.deps.config.network,
         apiKey: this.deps.config.apiKey,
         storage: this.deps.config.storage,
         chain: this.deps.chain,

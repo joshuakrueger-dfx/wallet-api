@@ -2,6 +2,7 @@ import { decodeSparkAddress } from '../addresses/spark-address';
 import { WalletErrors } from '../common/wallet-error';
 import { classifySparkDestination } from './spark-destination';
 import { SparkIdentityProof, SparkIdentityProofs, SparkIdentityPurpose } from './spark-identity-proof';
+import type { SparkNetwork } from './spark-network';
 import { SPARK_SESSION_LIVE_SECONDS } from './spark-session';
 import { PaymentRow, ReceiveRow, SendRow, SignRequestRow, SparkStore, isOpenIdentityConflict } from './spark.store';
 
@@ -82,6 +83,8 @@ export class SparkService {
 
   constructor(
     private readonly store: SparkStore,
+    /** The Spark network of the deployment: addresses and invoices of the other network are refused. */
+    private readonly network: SparkNetwork,
     private readonly now: () => number = Date.now,
     private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   ) {
@@ -107,7 +110,8 @@ export class SparkService {
     identityPublicKey: string,
     proof: Partial<SparkIdentityProof>,
   ): Promise<SparkStateView> {
-    const stored = decodeSparkAddress(await this.store.storedSparkAddress(accountId));
+    // An address stored for the other network (a deployment whose network changed) counts as missing.
+    const stored = decodeSparkAddress(await this.store.storedSparkAddress(accountId), this.network);
     if (!stored) {
       throw WalletErrors.sparkAddressMissing();
     }
@@ -234,7 +238,7 @@ export class SparkService {
    * blank destination, is refused before a request exists. A Spark address carries no amount, so it needs one.
    */
   async createSend(accountId: string, request: { destination: string; amountSats?: number }) {
-    const destination = classifySparkDestination(request.destination);
+    const destination = classifySparkDestination(request.destination, this.network);
     if (!destination) {
       throw WalletErrors.sparkDestinationUnsupported();
     }

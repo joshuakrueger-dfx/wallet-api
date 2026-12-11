@@ -1,5 +1,4 @@
 import {
-  SPARK_CHAIN_BLOCKCHAIN,
   SPARK_MAX_FEE_AGE_MS,
   SparkChainService,
   SparkLookupUnavailableError,
@@ -11,16 +10,25 @@ import { RecordingDb } from '../support/fakes';
 describe('the chain, fiat and LNURL services the SDK gets', () => {
   it('answers the tip from btc_chain_tip of Bitcoin mainnet, and refuses while there is none', async () => {
     const db = new RecordingDb(() => [{ height: 900_000 }]);
-    await expect(new SparkChainService(db).tipHeight()).resolves.toBe(900_000);
-    expect(db.calls[0]).toEqual({ sql: expect.stringContaining('"btc_chain_tip"'), params: [SPARK_CHAIN_BLOCKCHAIN] });
-    await expect(new SparkChainService(new RecordingDb()).tipHeight()).rejects.toBeInstanceOf(
+    await expect(new SparkChainService(db, 'Bitcoin').tipHeight()).resolves.toBe(900_000);
+    expect(db.calls[0]).toEqual({ sql: expect.stringContaining('"btc_chain_tip"'), params: ['Bitcoin'] });
+    await expect(new SparkChainService(new RecordingDb(), 'Bitcoin').tipHeight()).rejects.toBeInstanceOf(
       SparkLookupUnavailableError,
     );
   });
 
+  it('reads tip and fee rates of the blockchain it is built for (BitcoinRegtest on a regtest deployment)', async () => {
+    const tip = new RecordingDb(() => [{ height: 210 }]);
+    await expect(new SparkChainService(tip, 'BitcoinRegtest').tipHeight()).resolves.toBe(210);
+    expect(tip.calls).toEqual([{ sql: expect.stringContaining('"btc_chain_tip"'), params: ['BitcoinRegtest'] }]);
+    const fees = new RecordingDb(() => [{ estimates: { '2': 5 }, age_ms: 0 }]);
+    await new SparkChainService(fees, 'BitcoinRegtest').recommendedFees();
+    expect(fees.calls).toEqual([{ sql: expect.stringContaining('"btc_fee_estimate"'), params: ['BitcoinRegtest'] }]);
+  });
+
   it('maps the stored fee estimates to the SDK rates, falling back to the next longer target', async () => {
     const db = new RecordingDb(() => [{ estimates: { '1': 20.2, '6': 8, '144': 2, '1008': 0.4 }, age_ms: 1000 }]);
-    await expect(new SparkChainService(db).recommendedFees()).resolves.toEqual({
+    await expect(new SparkChainService(db, 'Bitcoin').recommendedFees()).resolves.toEqual({
       fastestFee: 21,
       halfHourFee: 8,
       hourFee: 8,
@@ -28,7 +36,7 @@ describe('the chain, fiat and LNURL services the SDK gets', () => {
       minimumFee: 1,
     });
     const short = new RecordingDb(() => [{ estimates: { '2': 5 }, age_ms: 0 }]);
-    await expect(new SparkChainService(short).recommendedFees()).resolves.toEqual({
+    await expect(new SparkChainService(short, 'Bitcoin').recommendedFees()).resolves.toEqual({
       fastestFee: 5,
       halfHourFee: 5,
       hourFee: 5,
@@ -42,13 +50,13 @@ describe('the chain, fiat and LNURL services the SDK gets', () => {
     ['stale estimates', [{ estimates: { '1': 3 }, age_ms: SPARK_MAX_FEE_AGE_MS + 1 }]],
     ['an empty estimate', [{ estimates: {}, age_ms: 0 }]],
   ])('refuses fee rates with %s', async (_label, rows) => {
-    await expect(new SparkChainService(new RecordingDb(() => rows)).recommendedFees()).rejects.toThrow(
+    await expect(new SparkChainService(new RecordingDb(() => rows), 'Bitcoin').recommendedFees()).rejects.toThrow(
       'fee estimate is not available to the Spark SDK',
     );
   });
 
   it('refuses every lookup that would need a chain API, a fiat API or an LNURL server', async () => {
-    const chain = new SparkChainService(new RecordingDb());
+    const chain = new SparkChainService(new RecordingDb(), 'Bitcoin');
     const refused = [
       chain.getAddressUtxos('a'),
       chain.getAddressTxos('a'),
