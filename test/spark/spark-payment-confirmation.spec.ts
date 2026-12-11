@@ -49,7 +49,7 @@ describe('Spark send signature and the payment confirmation', () => {
     await expect(
       controller.signSend(request, ID, { signature: SIGNATURE, confirmation: CONFIRMATION }),
     ).resolves.toEqual({ id: ID, status: 'signed' });
-    expect(confirmations.require).toHaveBeenCalledWith(ACCOUNT, 'spark', ID, CONFIRMATION);
+    expect(confirmations.require).toHaveBeenCalledWith(ACCOUNT, 'session', 'spark', ID, CONFIRMATION);
     expect(service.signSend).toHaveBeenCalledWith(ACCOUNT, ID, SIGNATURE);
     expect(order).toEqual(['require', 'use', 'signSend']);
   });
@@ -57,7 +57,7 @@ describe('Spark send signature and the payment confirmation', () => {
   it('hands a request without a confirmation to the confirmation service, which decides', async () => {
     const { controller, confirmations, order, request } = setup();
     await controller.signSend(request, ID, { signature: SIGNATURE });
-    expect(confirmations.require).toHaveBeenCalledWith(ACCOUNT, 'spark', ID, undefined);
+    expect(confirmations.require).toHaveBeenCalledWith(ACCOUNT, 'session', 'spark', ID, undefined);
     expect(order).toEqual(['require', 'use', 'signSend']);
   });
 

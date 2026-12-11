@@ -138,7 +138,7 @@ export class SparkController {
 
   /**
    * While the account's setting "passkey before every payment" is on (README, "Payment confirmation"), the signature
-   * is stored only with `confirmation`, a fresh passkey assertion for this send (403
+   * is stored only with `confirmation`, a fresh passkey assertion of this session for this send (403
    * `PaymentConfirmationRequired` without it); the assertion is used up before the signature is stored.
    */
   @Post('send/:id/signature')
@@ -148,7 +148,13 @@ export class SparkController {
     @Body() dto: SignSparkSendDto,
   ) {
     const accountId = request.walletAccountId as string;
-    const confirmed = await this.confirmations?.require(accountId, 'spark', id, dto.confirmation);
+    const confirmed = await this.confirmations?.require(
+      accountId,
+      request.walletSessionKey as string,
+      'spark',
+      id,
+      dto.confirmation,
+    );
     await confirmed?.use();
     return this.spark.signSend(accountId, id, dto.signature);
   }

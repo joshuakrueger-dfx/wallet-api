@@ -501,10 +501,16 @@ export class BitcoinSendService {
    *
    * While the account's setting "passkey before every payment" is on (README, "Payment confirmation"), a signed
    * transaction that is not queued yet is queued only with `confirmation`, a fresh passkey assertion for this prepared
-   * payment: 403 `PaymentConfirmationRequired` without it. A repeated submit of a queued payment and a submit without
+   * payment, begun by the session of this request (`sessionKey`; without one no assertion fits): 403
+   * `PaymentConfirmationRequired` without it. A repeated submit of a queued payment and a submit without
    * a signed transaction store no signature and need none.
    */
-  async submit(walletAccountId: string, blockchain: string, dto: BitcoinSubmitRequestDto): Promise<SubmitResult> {
+  async submit(
+    walletAccountId: string,
+    blockchain: string,
+    dto: BitcoinSubmitRequestDto,
+    sessionKey = '',
+  ): Promise<SubmitResult> {
     const network = chainNetwork(this.environment, blockchain);
     // A prepareId that is not a UUID can never name a prepared payment.
     if (typeof dto.prepareId !== 'string' || !UUID_PATTERN.test(dto.prepareId)) {
@@ -566,7 +572,7 @@ export class BitcoinSendService {
     // prepare expired at their start and stays expired.
     // The passkey assertion for this payment, while the account asks for one: checked before the locks, used up under
     // them once nothing else refuses the payment, directly before it is queued.
-    const confirmed = await this.confirmedPayment(walletAccountId, record.id, dto.confirmation);
+    const confirmed = await this.confirmedPayment(walletAccountId, sessionKey, record.id, dto.confirmation);
     const queued = await this.store.underSpendLock(blockchain, walletAccountId, async (spend) => {
       const locked = await spend.lockPrepared(record.id, walletAccountId);
       if (!locked) {
@@ -617,11 +623,16 @@ export class BitcoinSendService {
    * "Payment confirmation"): checked here, used up by `use` of the answer. Nothing is asked for while the feature or
    * the account's setting is off. Also for the payments of a DFX Ultra account (`UltraService.submit`).
    */
-  async confirmedPayment(walletAccountId: string, prepareId: string, confirmation: unknown): Promise<ConfirmedPayment> {
+  async confirmedPayment(
+    walletAccountId: string,
+    sessionKey: string,
+    prepareId: string,
+    confirmation: unknown,
+  ): Promise<ConfirmedPayment> {
     if (!this.confirmations) {
       return { use: () => Promise.resolve() };
     }
-    return this.confirmations.require(walletAccountId, 'bitcoin', prepareId, confirmation);
+    return this.confirmations.require(walletAccountId, sessionKey, 'bitcoin', prepareId, confirmation);
   }
 
   /**

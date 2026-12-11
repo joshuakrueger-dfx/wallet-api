@@ -470,9 +470,8 @@ export class PasskeyService {
 
   /**
    * The challenge of the passkey assertion for one payment (README, "Payment confirmation"): bound to the account and
-   * to `paymentRef`, the payment whose signature it allows. It counts in the limits of the session that began it, as
-   * every challenge of a session; any session of the account may answer it, since the payment routes know the account
-   * and the payment, and the assertion itself needs a passkey of the account with user verification.
+   * to `paymentRef`, the payment whose signature it allows, and to the session that began it, as every challenge of a
+   * session: only that session may hand its assertion in (owner's decision of 2026-12-11).
    */
   async beginPaymentConfirmation(
     walletAccountId: string,
@@ -489,26 +488,27 @@ export class PasskeyService {
    * without using it up, and answers `use`, which uses it up: it throws 400 `ChallengeInvalid` when the challenge was
    * used or expired meanwhile, so one assertion allows one signature. The caller runs `use` once nothing else can
    * refuse the payment any more, so a request that is refused for another reason does not cost the user a prompt.
-   * Throws as {@link verifyStepUp}; an assertion for another payment is 400 `ChallengeInvalid`.
+   * Throws as {@link verifyStepUp}; an assertion for another payment or of another session is 400 `ChallengeInvalid`.
    */
   async checkPaymentConfirmation(
     walletAccountId: string,
+    sessionKey: string,
     paymentRef: string,
     body: unknown,
   ): Promise<{ use: () => Promise<void> }> {
-    const challengeId = await this.verifySessionAssertion('payment', walletAccountId, null, body, paymentRef);
+    const challengeId = await this.verifySessionAssertion('payment', walletAccountId, sessionKey, body, paymentRef);
     return { use: () => this.consumeChallenge(challengeId) };
   }
 
   /**
-   * Verifies an assertion (`{ challengeId, response }`) of a challenge of `purpose` of this account and session (a
-   * `payment` challenge: of this account and payment, `sessionKey` null), given by an active passkey of the account
-   * with user verification. Answers the id of the challenge, which the caller uses up.
+   * Verifies an assertion (`{ challengeId, response }`) of a challenge of `purpose` of this account and session (and,
+   * for a `payment` challenge, of this payment), given by an active passkey of the account with user verification.
+   * Answers the id of the challenge, which the caller uses up.
    */
   private async verifySessionAssertion(
     purpose: SessionChallengePurpose,
     walletAccountId: string,
-    sessionKey: string | null,
+    sessionKey: string,
     body: unknown,
     paymentRef: string | null = null,
   ): Promise<string> {
@@ -531,7 +531,7 @@ export class PasskeyService {
     const challenge = await this.findUsableChallenge(response.response?.clientDataJSON, payload.challengeId, purpose);
     if (
       challenge.walletAccountId !== walletAccountId ||
-      (sessionKey !== null && challenge.sessionKey !== sessionKey) ||
+      challenge.sessionKey !== sessionKey ||
       (challenge.paymentRef ?? null) !== paymentRef
     ) {
       throw walletError(400, 'ChallengeInvalid');

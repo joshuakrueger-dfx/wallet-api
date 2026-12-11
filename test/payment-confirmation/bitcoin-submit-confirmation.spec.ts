@@ -100,8 +100,10 @@ describe('Ultra submit and the payment confirmation', () => {
 
   it('asks for the confirmation of exactly this payment and uses it up directly before the payment is queued', async () => {
     const { ultra, confirmations, spend, order } = setup();
-    await expect(ultra.submit(ACCOUNT, REGTEST, dto(CONFIRMATION))).resolves.toMatchObject({ httpStatus: 202 });
-    expect(confirmations.require).toHaveBeenCalledWith(ACCOUNT, 'bitcoin', PREPARED, CONFIRMATION);
+    await expect(ultra.submit(ACCOUNT, REGTEST, dto(CONFIRMATION), 'session')).resolves.toMatchObject({
+      httpStatus: 202,
+    });
+    expect(confirmations.require).toHaveBeenCalledWith(ACCOUNT, 'session', 'bitcoin', PREPARED, CONFIRMATION);
     expect(order).toEqual(['require', 'lock', 'unresolved', 'use', 'queue']);
     expect(spend.queue).toHaveBeenCalledTimes(1);
   });
@@ -110,8 +112,8 @@ describe('Ultra submit and the payment confirmation', () => {
     const { ultra, confirmations, send, spend, use } = setup();
     const required = walletError(403, 'PaymentConfirmationRequired');
     confirmations.require.mockRejectedValueOnce(required);
-    await expect(ultra.submit(ACCOUNT, REGTEST, dto())).rejects.toBe(required);
-    expect(confirmations.require).toHaveBeenCalledWith(ACCOUNT, 'bitcoin', PREPARED, undefined);
+    await expect(ultra.submit(ACCOUNT, REGTEST, dto(), 'session')).rejects.toBe(required);
+    expect(confirmations.require).toHaveBeenCalledWith(ACCOUNT, 'session', 'bitcoin', PREPARED, undefined);
     expect(send.underSpendLock).not.toHaveBeenCalled();
     expect(use).not.toHaveBeenCalled();
     expect(spend.queue).not.toHaveBeenCalled();
@@ -121,19 +123,23 @@ describe('Ultra submit and the payment confirmation', () => {
     const { ultra, use, spend } = setup();
     const used = walletError(400, 'ChallengeInvalid');
     use.mockRejectedValueOnce(used);
-    await expect(ultra.submit(ACCOUNT, REGTEST, dto(CONFIRMATION))).rejects.toBe(used);
+    await expect(ultra.submit(ACCOUNT, REGTEST, dto(CONFIRMATION), 'session')).rejects.toBe(used);
     expect(spend.claimOwnership).not.toHaveBeenCalled();
     expect(spend.queue).not.toHaveBeenCalled();
   });
 
   it('does not use the assertion up for a payment that is refused for another reason', async () => {
     const expired = setup({ live: false });
-    await expect(expired.ultra.submit(ACCOUNT, REGTEST, dto(CONFIRMATION))).rejects.toMatchObject({ status: 410 });
+    await expect(expired.ultra.submit(ACCOUNT, REGTEST, dto(CONFIRMATION), 'session')).rejects.toMatchObject({
+      status: 410,
+    });
     expect(expired.use).not.toHaveBeenCalled();
 
     const waiting = setup();
     waiting.spend.unresolved.mockResolvedValueOnce({ prepareId: 'another', txid: 'cd'.repeat(32) });
-    await expect(waiting.ultra.submit(ACCOUNT, REGTEST, dto(CONFIRMATION))).rejects.toMatchObject({ status: 409 });
+    await expect(waiting.ultra.submit(ACCOUNT, REGTEST, dto(CONFIRMATION), 'session')).rejects.toMatchObject({
+      status: 409,
+    });
     expect(waiting.use).not.toHaveBeenCalled();
     expect(waiting.spend.queue).not.toHaveBeenCalled();
   });
@@ -141,15 +147,21 @@ describe('Ultra submit and the payment confirmation', () => {
   it('answers a payment that is already queued without asking for a confirmation', async () => {
     const { ultra, confirmations, send, answer } = setup();
     send.outgoingOfPrepare.mockResolvedValueOnce({ status: 'queued' });
-    await expect(ultra.submit(ACCOUNT, REGTEST, dto())).resolves.toMatchObject({ httpStatus: 202 });
+    await expect(ultra.submit(ACCOUNT, REGTEST, dto(), 'session')).resolves.toMatchObject({ httpStatus: 202 });
     expect(answer).toHaveBeenCalledWith(REGTEST, expect.objectContaining({ id: PREPARED }), true);
     expect(confirmations.require).not.toHaveBeenCalled();
     expect(send.underSpendLock).not.toHaveBeenCalled();
   });
 
+  it('hands in no session when it is called without one, so that no assertion fits', async () => {
+    const { ultra, confirmations } = setup();
+    await ultra.submit(ACCOUNT, REGTEST, dto(CONFIRMATION));
+    expect(confirmations.require).toHaveBeenCalledWith(ACCOUNT, '', 'bitcoin', PREPARED, CONFIRMATION);
+  });
+
   it('asks for nothing when the send service is built without the confirmation service', async () => {
     const bare = new BitcoinSendService(config, {} as BitcoinSendStore);
-    const confirmed = await bare.confirmedPayment(ACCOUNT, PREPARED, undefined);
+    const confirmed = await bare.confirmedPayment(ACCOUNT, 'session', PREPARED, undefined);
     await expect(confirmed.use()).resolves.toBeUndefined();
   });
 });

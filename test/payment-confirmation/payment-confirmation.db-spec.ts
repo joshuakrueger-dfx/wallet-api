@@ -330,36 +330,40 @@ describe('payment confirmation on Postgres', () => {
     it('asks for nothing while the setting or the feature is off, whatever the request carries', async () => {
       const started = await beginPayment();
       for (const confirmation of [undefined, null, answer(started), 'nonsense']) {
-        const confirmed = await service.require(ACCOUNT, 'bitcoin', PREPARED, confirmation);
+        const confirmed = await service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, confirmation);
         await confirmed.use();
       }
       await switchOn();
       const off = new PaymentConfirmationService(store, passkeys, featuresWith({ paymentConfirmation: false }));
-      const confirmed = await off.require(ACCOUNT, 'bitcoin', PREPARED, undefined);
+      const confirmed = await off.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, undefined);
       await confirmed.use();
       // Nothing was used up.
       expect((await challenges('payment')).map((row: { id: string }) => row.id)).toEqual([started.challengeId]);
       // The setting of another account does not count.
-      await (await service.require(OTHER, 'bitcoin', FOREIGN_PREPARED, undefined)).use();
+      await (await service.require(OTHER, 'session-a', 'bitcoin', FOREIGN_PREPARED, undefined)).use();
     });
 
     it('requires an assertion for exactly this payment while the setting is on, and uses it once', async () => {
       await switchOn();
-      expect(await failure(service.require(ACCOUNT, 'bitcoin', PREPARED, undefined))).toBe(
+      expect(await failure(service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, undefined))).toBe(
         '403 PaymentConfirmationRequired',
       );
-      expect(await failure(service.require(ACCOUNT, 'spark', SEND, null))).toBe('403 PaymentConfirmationRequired');
+      expect(await failure(service.require(ACCOUNT, 'session-a', 'spark', SEND, null))).toBe(
+        '403 PaymentConfirmationRequired',
+      );
 
       const started = await beginPayment();
       const confirmation = answer(started);
       // Checking does not use the assertion up: a request refused afterwards for another reason costs no prompt.
-      const first = await service.require(ACCOUNT, 'bitcoin', PREPARED, confirmation);
-      const second = await service.require(ACCOUNT, 'bitcoin', PREPARED, confirmation);
+      const first = await service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, confirmation);
+      const second = await service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, confirmation);
       await first.use();
       expect(await challenges('payment')).toEqual([]);
       // One assertion allows one signature.
       expect(await failure(second.use())).toBe('400 ChallengeInvalid');
-      expect(await failure(service.require(ACCOUNT, 'bitcoin', PREPARED, confirmation))).toBe('400 ChallengeInvalid');
+      expect(await failure(service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, confirmation))).toBe(
+        '400 ChallengeInvalid',
+      );
     });
 
     it('refuses the assertion of another payment, kind, account, passkey or purpose', async () => {
@@ -367,39 +371,49 @@ describe('payment confirmation on Postgres', () => {
       await switchOn(OTHER, 'b3RoZXI');
       const started = await beginPayment();
       const confirmation = answer(started);
-      expect(await failure(service.require(ACCOUNT, 'bitcoin', OTHER_PREPARED, confirmation))).toBe(
+      expect(await failure(service.require(ACCOUNT, 'session-a', 'bitcoin', OTHER_PREPARED, confirmation))).toBe(
         '400 ChallengeInvalid',
       );
-      expect(await failure(service.require(ACCOUNT, 'spark', PREPARED, confirmation))).toBe('400 ChallengeInvalid');
-      expect(await failure(service.require(OTHER, 'bitcoin', PREPARED, confirmation))).toBe(
+      expect(await failure(service.require(ACCOUNT, 'session-a', 'spark', PREPARED, confirmation))).toBe(
+        '400 ChallengeInvalid',
+      );
+      expect(await failure(service.require(OTHER, 'session-a', 'bitcoin', PREPARED, confirmation))).toBe(
         '404 PasskeyCredentialNotFound',
       );
       // The challenge of this account's payment, answered by the other account's passkey for the other account.
-      expect(await failure(service.require(OTHER, 'bitcoin', PREPARED, answer(started, 'b3RoZXI')))).toBe(
+      expect(await failure(service.require(OTHER, 'session-a', 'bitcoin', PREPARED, answer(started, 'b3RoZXI')))).toBe(
         '400 ChallengeInvalid',
       );
-      expect(await failure(service.require(ACCOUNT, 'bitcoin', PREPARED, answer(started, 'cmV2b2tlZA')))).toBe(
-        '401 PasskeyCredentialRevoked',
-      );
+      expect(
+        await failure(service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, answer(started, 'cmV2b2tlZA'))),
+      ).toBe('401 PasskeyCredentialRevoked');
       // A setting change, a password change, or a revocation confirms no payment.
       const setting = await service.beginChange(ACCOUNT, 'session-a', CLIENT, ORIGIN);
       const stepUp = await passkeys.beginStepUp(ACCOUNT, 'session-a', CLIENT, ORIGIN);
       const revoke = await passkeys.beginRevocation(ACCOUNT, 'session-a', CLIENT, ORIGIN);
       for (const other of [setting, stepUp, revoke]) {
-        expect(await failure(service.require(ACCOUNT, 'bitcoin', PREPARED, answer(other)))).toBe(
+        expect(await failure(service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, answer(other)))).toBe(
           '400 ChallengeInvalid',
         );
       }
       // And the assertion of a payment revokes no passkey.
       expect(await failure(passkeys.finishRevocation(ACCOUNT, confirmation))).toBe('400 ChallengeInvalid');
       for (const malformed of [{}, { challengeId: started.challengeId, response: { id: 'bWluZQ' } }, 'text']) {
-        expect(await failure(service.require(ACCOUNT, 'bitcoin', PREPARED, malformed))).toBe('400 ChallengeInvalid');
+        expect(await failure(service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, malformed))).toBe(
+          '400 ChallengeInvalid',
+        );
       }
       verified = false;
-      expect(await failure(service.require(ACCOUNT, 'bitcoin', PREPARED, confirmation))).toBe('400 ChallengeInvalid');
-      // None of these used the challenge up; any session of the account may hand the assertion in.
+      expect(await failure(service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, confirmation))).toBe(
+        '400 ChallengeInvalid',
+      );
+      // Another session of the account than the one that began the challenge.
       verified = true;
-      await (await service.require(ACCOUNT, 'bitcoin', PREPARED, confirmation)).use();
+      expect(await failure(service.require(ACCOUNT, 'session-b', 'bitcoin', PREPARED, confirmation))).toBe(
+        '400 ChallengeInvalid',
+      );
+      // None of these used the challenge up.
+      await (await service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, confirmation)).use();
     });
 
     it('refuses an expired challenge', async () => {
@@ -408,7 +422,7 @@ describe('payment confirmation on Postgres', () => {
       await source.query(`UPDATE "passkey_challenge" SET "expires_at" = now() - interval '1 second' WHERE "id" = $1`, [
         started.challengeId,
       ]);
-      expect(await failure(service.require(ACCOUNT, 'bitcoin', PREPARED, answer(started)))).toBe(
+      expect(await failure(service.require(ACCOUNT, 'session-a', 'bitcoin', PREPARED, answer(started)))).toBe(
         '400 ChallengeInvalid',
       );
     });

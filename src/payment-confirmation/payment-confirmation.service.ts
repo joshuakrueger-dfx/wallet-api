@@ -27,7 +27,8 @@ export function paymentRef(kind: PaymentKind, id: string): string {
  * the wallet account, off by default. While it is on, the routes that take the device's signature of a payment (the
  * submit of a prepared Bitcoin payment, of the wallet or of a DFX Ultra account, and the signature of a Spark send)
  * accept it only together with a fresh passkey assertion with user verification for exactly that payment: a challenge
- * bound to the account and the payment, verified here against the stored public key, used once.
+ * bound to the account, the payment and the session that began it, verified here against the stored public key, used
+ * once, and accepted only from that session.
  *
  * The setting itself changes only with such an assertion (of its own purpose), in both directions: whoever holds an
  * unlocked device with a live session cannot switch the check off, and cannot switch it on for the owner either.
@@ -107,12 +108,13 @@ export class PaymentConfirmationService {
    * Called by a payment route before it stores the device's signature of payment `paymentId`. While the feature or
    * the account's setting is off, nothing is required and `confirmation` is ignored. While both are on: 403
    * `PaymentConfirmationRequired` without `confirmation`; else the assertion (`{ challengeId, response }`) is checked
-   * for exactly this account and payment (400 `ChallengeInvalid`, 400 `PrfResultsRefused`, 404
+   * for exactly this account, session and payment (400 `ChallengeInvalid`, 400 `PrfResultsRefused`, 404
    * `PasskeyCredentialNotFound`, 401 `PasskeyCredentialRevoked` as on the other passkey ceremonies) and is used up by
    * `use` of the answer.
    */
   async require(
     walletAccountId: string,
+    sessionKey: string,
     kind: PaymentKind,
     paymentId: string,
     confirmation: unknown,
@@ -126,6 +128,11 @@ export class PaymentConfirmationService {
     if (confirmation === undefined || confirmation === null) {
       throw walletError(403, 'PaymentConfirmationRequired');
     }
-    return this.passkeys.checkPaymentConfirmation(walletAccountId, paymentRef(kind, paymentId), confirmation);
+    return this.passkeys.checkPaymentConfirmation(
+      walletAccountId,
+      sessionKey,
+      paymentRef(kind, paymentId),
+      confirmation,
+    );
   }
 }

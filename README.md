@@ -2290,7 +2290,8 @@ Guard order: the feature (403 `WalletFeatureDisabled`), the session (401), the J
   check off. Its challenge is bound to the account and to the session that began it.
 - `POST begin` takes `kind`, `"bitcoin"` (a prepared payment of the Bitcoin routes or of a DFX Ultra account) or
   `"spark"` (a Spark send), and `paymentId` (a UUID): the `prepareId` (Ultra: `preparedId`) or the `id` of the send.
-  Its challenge is bound to the account and to that payment. It is answered whatever the setting says.
+  Its challenge is bound to the account, to that payment, and to the session that began it. It is answered whatever
+  the setting says.
 - A challenge lives 300 seconds and is used once. A session holds at most 5 live challenges of each of the two kinds
   (a further begin replaces its oldest one), an account at most 20 per client and 100 per network, as for revocations
   (429 `ChallengeRateLimited`).
@@ -2302,7 +2303,8 @@ The three payment routes take the optional field `confirmation`: `{ challengeId,
 
 - without `confirmation` they answer 403 `PaymentConfirmationRequired` and store nothing;
 - with it, the assertion must be of a challenge begun for this account and exactly this payment, by an active passkey
-  of the account, with user verification; any session of the account may hand it in;
+  of the account, with user verification, and it must come in the session that began the challenge: another session
+  of the same account answers 400 `ChallengeInvalid` and uses nothing up;
 - one assertion allows one signature. The Bitcoin and Ultra submits check it before they take their locks and use it
   up under them, directly before the payment is queued: a submit that is refused for another reason (409
   `PaymentUnresolved`, 410 `PrepareExpired`, 503 `SpendLockBusy`, a transaction that does not fit) leaves it usable.
@@ -2324,20 +2326,20 @@ before it signs; an answer 403 `PaymentConfirmationRequired` means the setting w
 
 ### Codes
 
-| Code                          | Status | When                                                                                                                                                                     |
-| ----------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `WalletFeatureDisabled`       | 403    | a route of this section while the feature is off                                                                                                                         |
-| `PaymentConfirmationRequired` | 403    | a payment route without `confirmation` while the account's setting is on; with `userMessage`                                                                             |
-| `ChallengeInvalid`            | 400    | the challenge is unknown, used, expired, or of another purpose, session (setting) or payment; or the assertion does not verify (signature, origin, no user verification) |
-| `PrfResultsRefused`           | 400    | the response carries PRF results                                                                                                                                         |
-| `PasskeyCredentialNotFound`   | 404    | the assertion is of no passkey of the account; a begin for an account without an active passkey                                                                          |
-| `PasskeyCredentialRevoked`    | 401    | the assertion is of a revoked passkey                                                                                                                                    |
-| `PrepareNotFound`             | 404    | `begin` with `kind: "bitcoin"`: the account has no such prepared payment                                                                                                 |
-| `SparkRequestNotFound`        | 404    | `begin` with `kind: "spark"`: the account has no such send                                                                                                               |
-| `ChallengeRateLimited`        | 429    | a begin beyond the limits above                                                                                                                                          |
-| `ChallengeLockBusy`           | 503    | a begin while the challenge lock is busy, with `Retry-After: 2`                                                                                                          |
-| `BadRequest`                  | 400    | a body field missing or of another JSON type; `confirmation` present and no object                                                                                       |
-| `SessionInvalid`              | 401    | the account of the session is gone                                                                                                                                       |
+| Code                          | Status | When                                                                                                                                                           |
+| ----------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WalletFeatureDisabled`       | 403    | a route of this section while the feature is off                                                                                                               |
+| `PaymentConfirmationRequired` | 403    | a payment route without `confirmation` while the account's setting is on; with `userMessage`                                                                   |
+| `ChallengeInvalid`            | 400    | the challenge is unknown, used, expired, or of another purpose, session or payment; or the assertion does not verify (signature, origin, no user verification) |
+| `PrfResultsRefused`           | 400    | the response carries PRF results                                                                                                                               |
+| `PasskeyCredentialNotFound`   | 404    | the assertion is of no passkey of the account; a begin for an account without an active passkey                                                                |
+| `PasskeyCredentialRevoked`    | 401    | the assertion is of a revoked passkey                                                                                                                          |
+| `PrepareNotFound`             | 404    | `begin` with `kind: "bitcoin"`: the account has no such prepared payment                                                                                       |
+| `SparkRequestNotFound`        | 404    | `begin` with `kind: "spark"`: the account has no such send                                                                                                     |
+| `ChallengeRateLimited`        | 429    | a begin beyond the limits above                                                                                                                                |
+| `ChallengeLockBusy`           | 503    | a begin while the challenge lock is busy, with `Retry-After: 2`                                                                                                |
+| `BadRequest`                  | 400    | a body field missing or of another JSON type; `confirmation` present and no object                                                                             |
+| `SessionInvalid`              | 401    | the account of the session is gone                                                                                                                             |
 
 ### Accounts and decisions
 
@@ -2347,8 +2349,14 @@ before it signs; an answer 403 `PaymentConfirmationRequired` means the setting w
   can give the assertion; a hardware wallet signs the payment, the passkey of the account confirms it.
 - The passkey that confirms a payment or switches the setting is the one that signs in. An account whose passkeys
   are all lost cannot sign in either, so the setting locks nobody out who could otherwise pay.
-- Switching the feature off is the operational way out: the payment routes then ignore the setting.
-- A DFX Ultra payment needs one assertion of the account at its submit, not one per co-signer.
+- Owner's decisions of 2026-12-11:
+  - While the feature switch is off, a stored "on" has no effect: the server does not enforce it, and the payment
+    routes answer as before the feature. Switching the feature off is the operational way out.
+  - A challenge lives 300 seconds, as every passkey challenge of this service.
+  - One check per payment, also for DFX Ultra: one assertion of the account at the Ultra submit, not one per
+    co-signer.
+  - A payment assertion is bound to the session as well: the challenge belongs to the account, the payment, and the
+    session that began it, and a payment route accepts it only in that session.
 - The assertion signs the challenge only; the payment it belongs to is bound on the server. What the user confirms is
   what the client shows before the prompt, and what the device signs is checked by the client as before.
 
