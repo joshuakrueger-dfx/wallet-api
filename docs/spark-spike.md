@@ -233,7 +233,9 @@ above in three points, on purpose:
 - **LNURL and Lightning addresses:** refused as send destinations (wallet-api accepts a Spark address or a BOLT11
   invoice only), and the SDK's LNURL client refuses every call. A resolver with the SSRF checks in the sync service is
   open; until then a Lightning address can be paid only with a BOLT11 invoice obtained for it first.
-- **Prices:** the SDK's fiat service refuses every call, and no call of the sync service reaches it. In server mode SDK
+- **Prices: done.** Owner's decision of 2026-12-11: because wallet-api serves the rates from its own database, "fiat
+  rates for Spark from `price_quote`" is done and is not among the items that block switching Spark on. The state
+  behind it: the SDK's fiat service refuses every call, and no call of the sync service reaches it. In server mode SDK
   `0.28.3` calls the fiat service only from `listFiatRates` and `listFiatCurrencies` and from its cross-chain flows
   (bridging, cross-chain sends and receives; the SDK rejects a server-mode build with `crossChainConfig` set, and
   wallet-api accepts only Spark addresses and BOLT11 invoices). The sync service calls none of them
@@ -245,7 +247,8 @@ above in three points, on purpose:
   of Spark amounts, which are satoshis, come from the endpoints out of `price_quote`: `GET /v1/wallet/prices` belongs
   to no wallet family and answers the price of 1 BTC in `chf`, `eur` and `usd`.
 
-These open items, and the measurement above, block switching Spark on; they do not block merging S2 while Spark is off.
+The items still open above, and the transfer measurement, block switching Spark on; they do not block merging S2 while
+Spark is off. The fiat rates are not among them any more (owner's decision of 2026-12-11).
 
 **The transfer measurement is still open and blocks switching Spark on:** a Spark transfer and its claim with delayed
 `prepareTransfer`, `signFrost` and `prepareClaim` (section 4). It needs a regtest wallet that a person funds; the steps
