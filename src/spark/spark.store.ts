@@ -5,7 +5,9 @@
  */
 import { SPARK_OPEN_INVOICE_PREDICATE } from '../migrations/1798200000000-SparkWallet';
 import { SPARK_OPEN_IDENTITY_INDEX } from '../migrations/1798360000000-SparkIdentityProof';
+import { PRICE_ASSET } from '../prices/price-periods';
 import type { SparkIdentityPurpose } from './spark-identity-proof';
+import type { BalanceQuote } from './spark-balance-fiat';
 
 /** True for the error of a session on an identity that another account's open session holds already. */
 export function isOpenIdentityConflict(error: unknown): boolean {
@@ -81,6 +83,10 @@ export type ReceiveRow = {
   status: string;
   paymentRequest: string | null;
   errorCode: string | null;
+  /** The time of the completed payment of the request's invoice, as the sync service stored it; null without one. */
+  paidAt: Date | null;
+  /** The id of that payment in `spark_payment`; null without one. */
+  paymentId: string | null;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -137,6 +143,9 @@ function toReceive(row: any): ReceiveRow {
     status: row.status,
     paymentRequest: row.payment_request,
     errorCode: row.error_code,
+    // A request that was just inserted has no payment columns.
+    paidAt: row.paid_at ?? null,
+    paymentId: row.paid_payment_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -334,6 +343,20 @@ export class SparkStore {
       : undefined;
   }
 
+  /** The current prices of one bitcoin as the sync service keeps them (`price_quote`), one per currency it has. */
+  async priceQuotes(): Promise<BalanceQuote[]> {
+    const rows = await this.db.query(
+      `SELECT "currency", "price", "source_time", "synced_at" FROM "price_quote" WHERE "asset" = $1 ORDER BY "currency"`,
+      [PRICE_ASSET],
+    );
+    return rows.map((row) => ({
+      currency: row.currency,
+      price: Number(row.price),
+      sourceTime: new Date(row.source_time),
+      syncedAt: new Date(row.synced_at),
+    }));
+  }
+
   /** The pending, unexpired sign requests of the account, oldest first. */
   async pendingSignRequests(accountId: string, limit: number): Promise<SignRequestRow[]> {
     const rows = await this.db.query(
@@ -441,9 +464,23 @@ export class SparkStore {
     return row ? toReceive(row) : undefined;
   }
 
+  /**
+   * A receive request of the account, with the payment of its invoice when the sync service has stored one: the
+   * earliest completed incoming payment of the account whose invoice (`details.invoice`, which the sync service keeps
+   * of every Lightning payment) is the request's. Only a `bolt11` request is matched: a Spark address is not paid once.
+   */
   async receive(accountId: string, id: string): Promise<ReceiveRow | undefined> {
     const [row] = await this.db.query(
-      `SELECT ${RECEIVE_COLUMNS} FROM "spark_receive_request" WHERE "id" = $1 AND "wallet_account_id" = $2`,
+      `SELECT request.*, payment."id" AS "paid_payment_id", payment."paid_at" AS "paid_at"
+       FROM (SELECT ${RECEIVE_COLUMNS}, "wallet_account_id" FROM "spark_receive_request"
+             WHERE "id" = $1 AND "wallet_account_id" = $2) AS request
+       LEFT JOIN LATERAL (
+         SELECT "id", "paid_at" FROM "spark_payment"
+         WHERE "wallet_account_id" = request."wallet_account_id" AND "direction" = 'receive'
+           AND "status" = 'completed' AND request."method" = 'bolt11'
+           AND lower("details" ->> 'invoice') = lower(request."payment_request")
+         ORDER BY "paid_at", "id" LIMIT 1
+       ) AS payment ON true`,
       [id, accountId],
     );
     return row ? toReceive(row) : undefined;

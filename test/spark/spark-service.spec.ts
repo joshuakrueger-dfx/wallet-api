@@ -1,3 +1,4 @@
+import { bolt11ExpiresAt, decodeBolt11 } from '../../src/spark/bolt11';
 import { HttpException } from '@nestjs/common';
 import { decodeSparkAddress } from '../../src/addresses/spark-address';
 import { SPARK_LIMITS, SparkService } from '../../src/spark/spark.service';
@@ -37,6 +38,7 @@ function fakeStore(): FakeStore {
     endSession: jest.fn(async () => undefined),
     session: jest.fn(async () => undefined),
     walletState: jest.fn(async () => undefined),
+    priceQuotes: jest.fn(async () => []),
     pendingSignRequests: jest.fn(async () => []),
     closeSignRequest: jest.fn(async () => true),
     signRequestStatus: jest.fn(async () => undefined),
@@ -96,6 +98,8 @@ const receiveRow = {
   status: 'requested',
   paymentRequest: null,
   errorCode: null,
+  paidAt: null,
+  paymentId: null,
   createdAt: AT,
   updatedAt: AT,
 };
@@ -156,7 +160,7 @@ describe('SparkService sessions', () => {
     expect(store.upsertSession).toHaveBeenCalledWith(ACCOUNT, IDENTITY);
     expect(view).toEqual({
       session: null,
-      wallet: { status: 'idle', errorCode: null, balanceSats: null, syncedAt: null },
+      wallet: { status: 'idle', errorCode: null, balanceSats: null, balanceFiat: null, syncedAt: null },
     });
   });
 
@@ -278,7 +282,58 @@ describe('SparkService sessions', () => {
     });
     await expect(service.state(ACCOUNT)).resolves.toEqual({
       session: { live, startedAt: AT.toISOString(), lastSeenAt: session.lastSeenAt.toISOString() },
-      wallet: { status: 'ready', errorCode: null, balanceSats: 2500, syncedAt: AT.toISOString() },
+      wallet: {
+        status: 'ready',
+        errorCode: null,
+        balanceSats: 2500,
+        // No price is stored: no value, and the answer says so.
+        balanceFiat: { chf: null, eur: null, usd: null, priceTime: null, stale: true },
+        syncedAt: AT.toISOString(),
+      },
+    });
+  });
+
+  it('answers the fiat value of the balance from the stored prices, only while they are fresh', async () => {
+    const { service, store, clock } = setup();
+    const wallet = { status: 'ready', errorCode: null, balanceSats: 2500, syncedAt: AT, updatedAt: AT };
+    const quoted = (currency: string, price: number) => ({
+      currency,
+      price,
+      sourceTime: new Date(NOW - 10_000),
+      syncedAt: new Date(NOW - 5000),
+    });
+    store.walletState.mockResolvedValue(wallet);
+    store.priceQuotes.mockResolvedValue([quoted('chf', 72514.31), quoted('eur', 77810.2), quoted('usd', 90233.5)]);
+    const fresh = {
+      chf: '1.81',
+      eur: '1.95',
+      usd: '2.26',
+      priceTime: new Date(NOW - 10_000).toISOString(),
+      stale: false,
+    };
+    expect((await service.state(ACCOUNT)).wallet).toMatchObject({ balanceSats: 2500, balanceFiat: fresh });
+    // The clock of the service decides: 60 seconds after the sync the prices still count, a millisecond later not.
+    clock.now = NOW + 55_000;
+    expect((await service.state(ACCOUNT)).wallet.balanceFiat).toEqual(fresh);
+    clock.now = NOW + 55_001;
+    expect((await service.state(ACCOUNT)).wallet.balanceFiat).toEqual({
+      chf: null,
+      eur: null,
+      usd: null,
+      priceTime: null,
+      stale: true,
+    });
+    // Without a balance there is nothing to value, whatever the prices are.
+    clock.now = NOW;
+    store.walletState.mockResolvedValue({ ...wallet, balanceSats: null });
+    expect((await service.state(ACCOUNT)).wallet).toMatchObject({ balanceSats: null, balanceFiat: null });
+    store.walletState.mockResolvedValue(undefined);
+    expect((await service.state(ACCOUNT)).wallet).toEqual({
+      status: 'idle',
+      errorCode: null,
+      balanceSats: null,
+      balanceFiat: null,
+      syncedAt: null,
     });
   });
 
@@ -428,7 +483,15 @@ describe('SparkService payments, receive and send', () => {
     store.createReceive.mockResolvedValue(receiveRow);
     await expect(
       service.createReceive(ACCOUNT, { method: 'bolt11', amountSats: 1000, description: 'tea' }),
-    ).resolves.toEqual({ ...receiveRow, createdAt: AT.toISOString(), updatedAt: AT.toISOString() });
+    ).resolves.toEqual({
+      ...receiveRow,
+      invoiceExpiresAt: null,
+      paid: false,
+      paidAt: null,
+      paymentId: null,
+      createdAt: AT.toISOString(),
+      updatedAt: AT.toISOString(),
+    });
     expect(store.createReceive).toHaveBeenCalledWith(
       ACCOUNT,
       { method: 'bolt11', amountSats: 1000, description: 'tea' },
@@ -456,6 +519,42 @@ describe('SparkService payments, receive and send', () => {
     expect(await code(service.receive(ACCOUNT, ID))).toEqual({ status: 404, code: 'SparkRequestNotFound' });
     store.receive.mockResolvedValue(receiveRow);
     await expect(service.receive(ACCOUNT, ID)).resolves.toMatchObject({ id: ID, status: 'requested' });
+  });
+
+  it('answers the expiry of the invoice of a receive request, and its payment once the sync service stored it', async () => {
+    const { service, store } = setup();
+    const invoice = BOLT11_INVOICE;
+    const ready = { ...receiveRow, status: 'ready', paymentRequest: invoice };
+    store.receive.mockResolvedValue(ready);
+    const decoded = decodeBolt11(invoice);
+    const expiresAt = bolt11ExpiresAt(decoded as NonNullable<typeof decoded>).toISOString();
+    expect(decoded?.expirySeconds).toBe(3600);
+    await expect(service.receive(ACCOUNT, ID)).resolves.toMatchObject({
+      paymentRequest: invoice,
+      invoiceExpiresAt: expiresAt,
+      paid: false,
+      paidAt: null,
+      paymentId: null,
+    });
+    store.receive.mockResolvedValue({ ...ready, paidAt: AT, paymentId: 'payment-1' });
+    await expect(service.receive(ACCOUNT, ID)).resolves.toMatchObject({
+      invoiceExpiresAt: expiresAt,
+      paid: true,
+      paidAt: AT.toISOString(),
+      paymentId: 'payment-1',
+    });
+    store.receive.mockResolvedValue({
+      ...receiveRow,
+      method: 'sparkAddress',
+      status: 'ready',
+      paymentRequest: VALID_SPARK_ADDRESS,
+    });
+    await expect(service.receive(ACCOUNT, ID)).resolves.toMatchObject({
+      invoiceExpiresAt: null,
+      paid: null,
+      paidAt: null,
+      paymentId: null,
+    });
   });
 
   it('creates a send request to an invoice or a Spark address, normalized', async () => {

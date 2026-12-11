@@ -541,6 +541,95 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       expect(received.filter((entry) => entry.channel === SPARK_CHANNELS.receive)).toHaveLength(4);
     });
 
+    it('answers the payment of the invoice of a receive request once the sync service has stored it', async () => {
+      const INVOICE = 'lnbc1paidinvoice';
+      const created = await store.createReceive(OTHER, { method: 'bolt11', amountSats: 1000, description: null }, 100);
+      expect(created).toMatchObject({ paidAt: null, paymentId: null });
+      const id = created?.id as string;
+      const payment = (paymentId: string, values: string) =>
+        sync.query(
+          `INSERT INTO spark_payment (wallet_account_id, id, direction, method, status, amount_sats, paid_at, details)
+           VALUES ($1, '${paymentId}', ${values})`,
+          [OTHER],
+        );
+      const lightning = (invoice: string) => `'{"type":"lightning","invoice":"${invoice}"}'`;
+      const at = `'2026-12-11T12:00:00Z'`;
+      // A payment of the invoice before the request has it does not count: the request has no invoice yet.
+      await payment('early', `'receive', 'lightning', 'completed', 1000, ${at}, ${lightning(INVOICE)}`);
+      expect(await store.receive(OTHER, id)).toMatchObject({ paymentRequest: null, paidAt: null, paymentId: null });
+      await sync.query(`DELETE FROM spark_payment WHERE id = 'early'`);
+      await sync.query(`UPDATE spark_receive_request SET status = 'ready', payment_request = $2 WHERE id = $1`, [
+        id,
+        INVOICE,
+      ]);
+      const unpaid = { paymentRequest: INVOICE, paidAt: null, paymentId: null };
+      expect(await store.receive(OTHER, id)).toMatchObject(unpaid);
+      // What is no payment of this invoice to this account: a send, another invoice, a pending or failed payment,
+      // a payment without an invoice, and a payment of another account.
+      await payment('sent', `'send', 'lightning', 'completed', 1000, ${at}, ${lightning(INVOICE)}`);
+      await payment('other', `'receive', 'lightning', 'completed', 1000, ${at}, ${lightning('lnbc1other')}`);
+      await payment('pending', `'receive', 'lightning', 'pending', 1000, ${at}, ${lightning(INVOICE)}`);
+      await payment('failed', `'receive', 'lightning', 'failed', 1000, ${at}, ${lightning(INVOICE)}`);
+      await payment('spark', `'receive', 'spark', 'completed', 1000, ${at}, '{"type":"spark"}'`);
+      await sync.query(
+        `INSERT INTO spark_payment (wallet_account_id, id, direction, method, status, amount_sats, paid_at, details)
+         VALUES ($1, 'theirs', 'receive', 'lightning', 'completed', 1000, ${at}, ${lightning(INVOICE)})`,
+        [ACCOUNT],
+      );
+      expect(await store.receive(OTHER, id)).toMatchObject(unpaid);
+      // The pending payment completes: paid, with its time and its id. The invoice is compared without letter case.
+      await sync.query(
+        `UPDATE spark_payment SET status = 'completed', details = ${lightning(INVOICE.toUpperCase())}
+        WHERE wallet_account_id = $1 AND id = 'pending'`,
+        [OTHER],
+      );
+      expect(await store.receive(OTHER, id)).toMatchObject({
+        id,
+        status: 'ready',
+        paymentRequest: INVOICE,
+        paidAt: new Date('2026-12-11T12:00:00.000Z'),
+        paymentId: 'pending',
+      });
+      // A second payment of the same invoice does not change the answer: the earliest one counts.
+      await payment(
+        'later',
+        `'receive', 'lightning', 'completed', 1000, '2026-12-11T13:00:00Z', ${lightning(INVOICE)}`,
+      );
+      expect((await store.receive(OTHER, id))?.paymentId).toBe('pending');
+      expect(await store.receive(ACCOUNT, id)).toBeUndefined();
+      // A Spark address is not paid once: a request for one never answers a payment.
+      const address = await store.createReceive(
+        OTHER,
+        { method: 'sparkAddress', amountSats: null, description: null },
+        100,
+      );
+      await sync.query(`UPDATE spark_receive_request SET status = 'ready', payment_request = $2 WHERE id = $1`, [
+        address?.id,
+        INVOICE,
+      ]);
+      expect(await store.receive(OTHER, address?.id as string)).toMatchObject({ paidAt: null, paymentId: null });
+      await sync.query(`DELETE FROM spark_payment WHERE wallet_account_id = $1`, [OTHER]);
+      await sync.query(`DELETE FROM spark_payment WHERE id = 'theirs'`);
+    });
+
+    it('reads the current prices of bitcoin the sync service keeps', async () => {
+      await sync.query(`DELETE FROM price_quote`);
+      expect(await store.priceQuotes()).toEqual([]);
+      const sourceTime = new Date('2026-12-11T12:00:00.000Z');
+      const syncedAt = new Date('2026-12-11T12:00:05.000Z');
+      await sync.query(
+        `INSERT INTO price_quote (asset, currency, price, source_time, synced_at) VALUES
+           ('btc', 'usd', 90233.5, $1, $2), ('btc', 'chf', 72514.31, $1, $2), ('eth', 'chf', 3000, $1, $2)`,
+        [sourceTime, syncedAt],
+      );
+      expect(await store.priceQuotes()).toEqual([
+        { currency: 'chf', price: 72514.31, sourceTime, syncedAt },
+        { currency: 'usd', price: 90233.5, sourceTime, syncedAt },
+      ]);
+      expect(await tryAs(owner, API_ROLE, `UPDATE price_quote SET price = 1`)).toContain('permission denied');
+      await sync.query(`DELETE FROM price_quote`);
+    });
+
     it('creates send requests up to the open limit and stores the signature of a prepared package once', async () => {
       const send = (await store.createSend(ACCOUNT, { destination: 'spark1x', amountSats: 1000 }, 2)) as {
         id: string;
