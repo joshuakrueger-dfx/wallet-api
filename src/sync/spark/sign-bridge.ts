@@ -1,6 +1,7 @@
 import { types } from 'node:util';
 import { SPARK_IDENTITY_PROOF_TITLE } from '../../spark/spark-session';
 import type { Queryable } from '../database';
+import { claimSigningPayload } from './claim-payload';
 import { decodeSparkValue, encodeSparkValue } from './spark-codec';
 import type { SdkSignerObject } from './sdk-port';
 
@@ -313,11 +314,17 @@ export function isIdentityProofMessage(message: unknown): boolean {
   return bytes !== undefined && bytes.toString('utf8').includes(SPARK_IDENTITY_PROOF_TITLE);
 }
 
-/** The refusal code of a `signMessage`: no job of the sync service needs one, so none becomes a sign request. */
+/**
+ * The refusal code of a `signMessage` that is not the signing payload of a claim package the device just prepared
+ * (`claim-payload.ts`), the only message a job of the sync service needs signed; no other becomes a sign request.
+ */
 export const SIGN_MESSAGE_REFUSAL = 'sign-message';
 
 /** The refusal code of a request whose bytes to sign are a message of an LNURL server. */
 export const LNURL_MESSAGE_REFUSAL = 'lnurl-message';
+
+/** How many claim signing payloads of one wallet wait for their `signMessage`; the oldest is dropped first. */
+export const MAX_OPEN_CLAIM_PAYLOADS = 16;
 
 /** The prefix Breez reserves for the messages its LNURL server verifies (`breez-lnurl:v2`, then the action). */
 const LNURL_MESSAGE_PREFIX = Buffer.from('breez-lnurl:');
@@ -438,6 +445,8 @@ export function proxySigners(
   job: () => SignJob,
 ): { breez: SdkSignerObject; spark: SdkSignerObject } {
   const leafKeys = new Map<unknown, unknown>();
+  // The claim signing payloads (hex) this wallet's `prepareClaim` answers allow a `signMessage` for, each once.
+  const claimPayloads = new Set<string>();
   const jobOf = (method: string) => (method === LOGIN_METHOD ? SESSION_JOB : job());
   const spark: SdkSignerObject = {
     isRemote: () => true,
@@ -451,7 +460,7 @@ export function proxySigners(
   // request that could yield one becomes a sign request. A call that signs caller-chosen bytes with the identity key
   // in that scheme (`signMessage`, `signAuthenticationChallenge`, and the `userStatement` of
   // `prepareStaticDepositClaim`, `startStaticDepositRefund` and `startWatchtowerExitRecovery`) is checked, and all but
-  // `signMessage` (never forwarded, see below) are forwarded only when
+  // `signMessage` (forwarded only as the signing payload of a claim package, see below) are forwarded only when
   // those bytes are a `Uint8Array` or an array of integers 0 to 255 without the title: bytes in any other form are
   // refused (`not-bytes`, fail closed), bytes with the title anywhere are refused (`identity-proof`). Every check runs
   // on the plain-data copy of the arguments that is then forwarded (`plainSignerArgs`); arguments it does not copy as
@@ -469,7 +478,8 @@ export function proxySigners(
   // The same five calls would also sign a message of an LNURL server (the scheme Breez's LNURL server verifies), which
   // can register, hand over or remove a Lightning address of the identity. No job of the sync service registers one,
   // so none is expected: bytes in such a form are refused on all five (`lnurl-message`, `isLnurlServerMessage`), and
-  // `signMessage` is refused whatever it carries (`sign-message`), all without a sign request. The SDK is built without
+  // `signMessage` is refused (`sign-message`) unless its bytes are the signing payload of a claim package the device
+  // just prepared (`claim-payload.ts`), which SDK 0.28.3 signs at the end of every claim; all without a sign request. The SDK is built without
   // an LNURL server (`buildSparkSdk`), so it asks for none.
   // Every call is checked and forwarded as one plain-data copy of its arguments (`plainSignerArgs`), never as the
   // caller's objects, which could answer the encoding of the sign request differently than the check.
@@ -489,10 +499,22 @@ export function proxySigners(
           throw new SignRefusedError(LNURL_MESSAGE_REFUSAL);
         }
       }
-      if (method === 'signMessage') {
+      // Checked above: the bytes of a `signMessage` are bytes. Exactly one kind is forwarded, once: the signing payload
+      // of a claim package whose `prepareClaim` the device answered through this proxy (`claimPayloads`).
+      if (method === 'signMessage' && !claimPayloads.delete((signerBytes(args[0]) as Buffer).toString('hex'))) {
         throw new SignRefusedError(SIGN_MESSAGE_REFUSAL);
       }
-      return bridge.call(accountId, jobOf(method), 'spark', method, args);
+      const answer = await bridge.call(accountId, jobOf(method), 'spark', method, args);
+      if (method === 'prepareClaim') {
+        const payload = claimSigningPayload(args[0], answer);
+        if (payload) {
+          claimPayloads.add(payload.toString('hex'));
+          if (claimPayloads.size > MAX_OPEN_CLAIM_PAYLOADS) {
+            claimPayloads.delete(claimPayloads.values().next().value as string);
+          }
+        }
+      }
+      return answer;
     };
   }
   spark.getPublicKeyForLeaf = async (...callerArgs: unknown[]) => {

@@ -632,8 +632,9 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
   directory of its own.
 - **Signers.** The SDK gets proxy signers. Every call becomes a row of `spark_sign_request` with the job that caused it
   (`session`, `claim`, `receive`, `send`); the device answers through wallet-api. Each wallet runs one piece of work at
-  a time, and the label is the job that runs; the operator login is always `session`. A `signMessage` is never
-  forwarded, and a message of an LNURL server is refused on every call that could sign it, both without a row
+  a time, and the label is the job that runs; the operator login is always `session`. A `signMessage` is forwarded
+  only as the signing payload of a claim package the device just prepared (SDK `0.28.3` ends every claim with it;
+  `claim-payload.ts`), and a message of an LNURL server is refused on every call that could sign it, both without a row
   ([spark-spike.md](spark-spike.md), section 6.2). The identity public key comes
   from the session, leaf public keys are cached; nothing else is signed here. `supportsAdaptorV2` answers `false`, so
   FROST jobs keep the form the device signer of SDK `0.27.2` knows. The operator login waits at most
