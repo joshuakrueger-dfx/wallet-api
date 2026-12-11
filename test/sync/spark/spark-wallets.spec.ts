@@ -12,12 +12,14 @@ import type { SparkSyncConfig } from '../../../src/sync/spark/spark-config';
 import type { SendRequest, SparkSyncStore } from '../../../src/sync/spark/spark-store';
 import {
   Limiter,
+  MAX_PREPARE_SWAPS,
+  SPARK_FAILURE_MEMORY_MS,
   SPARK_MAX_PAYMENT_PAGES,
   SPARK_PAYMENTS_PER_PAGE,
-  SPARK_FAILURE_MEMORY_MS,
   SPARK_REOPEN_AFTER_MS,
   SPARK_REOPEN_MAX_MS,
   SparkWallets,
+  UnsupportedPackageError,
   sparkErrorCode,
   sparkReopenDelayMs,
   toStoredPayment,
@@ -229,6 +231,7 @@ describe('sparkErrorCode and toStoredPayment', () => {
     [new Error('Invalid input'), 'invalid-destination'],
     ['unsupported thing', 'invalid-destination'],
     [new Error('boom at spark1qqq'), 'unknown'],
+    [new UnsupportedPackageError(), 'unsupported-package'],
   ])('classifies %p as %s without keeping its text', (error, code) => {
     expect(sparkErrorCode(error)).toBe(code);
   });
@@ -1410,7 +1413,6 @@ describe('SparkWallets jobs', () => {
       feeSat: 3,
       target: { type: 'lightning', amount: 5n },
     });
-    sdk.buildUnsignedTransferPackage.mockResolvedValueOnce({ type: 'swap' });
     await wallets.requests();
     await wallets.idle();
     expect(sdk.prepareSendPayment.mock.calls).toEqual([
@@ -1442,15 +1444,143 @@ describe('SparkWallets jobs', () => {
       [
         's2',
         {
-          package: { type: 'swap' },
-          amountSat: null,
-          feeSat: null,
-          target: undefined,
-          paymentId: null,
+          package: {
+            type: 'transfer',
+            prepareTransfer: { transferId: 't1', receiverPublicKey: [2] },
+            amountSat: 1000,
+            feeSat: 3,
+            target: { type: 'spark', address: 'spark1x' },
+          },
+          amountSat: 1000,
+          feeSat: 3,
+          target: { type: 'spark', address: 'spark1x' },
+          paymentId: 't1',
           expiresAt: new Date(NOW + CONFIG.packageLifetimeMs),
         },
       ],
     ]);
+  });
+
+  describe('a send whose leaves do not add up to the amount', () => {
+    const swap = (id = 'swap-1') => ({
+      type: 'swap',
+      prepareTransfer: { transferId: id, receiverPublicKey: [3], challenge: new Uint8Array([7]) },
+      targetAmounts: [1003],
+      amountSat: 1000,
+      feeSat: 3,
+    });
+    const transfer = {
+      type: 'transfer',
+      prepareTransfer: { transferId: 't9', receiverPublicKey: [2] },
+      amountSat: 1000,
+      feeSat: 3,
+      target: { type: 'lightning', bolt11: 'lnbc1' },
+    };
+
+    it('swaps leaves with the SSP first, signed by the device as a sign request of the send, and stores only the transfer package', async () => {
+      const { wallets, store, sdk, labels } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'lnbc1', null)]);
+      sdk.buildUnsignedTransferPackage.mockResolvedValueOnce(swap()).mockResolvedValueOnce(transfer);
+      sdk.publishSignedTransferPackage.mockResolvedValueOnce({ type: 'swapCompleted' });
+      await wallets.requests();
+      await wallets.idle();
+      // The device is asked through the proxy signer, labelled with the send; the SDK is not asked to sign.
+      expect(labels.filter((label) => label.method === 'prepareTransfer')).toEqual([
+        { account: A, job: { job: 'send', jobRef: 's1' }, method: 'prepareTransfer' },
+      ]);
+      expect(sdk.publishSignedTransferPackage.mock.calls).toEqual([
+        [{ signedPackage: { unsigned: swap(), signature: { type: 'transfer', signed: {} } } }],
+      ]);
+      // The package is built again from the same prepare response.
+      expect(sdk.buildUnsignedTransferPackage.mock.calls).toEqual([
+        [{ prepareResponse: { prepared: true } }],
+        [{ prepareResponse: { prepared: true } }],
+      ]);
+      expect(store.prepareSend).toHaveBeenCalledTimes(1);
+      expect(store.prepareSend).toHaveBeenCalledWith(
+        's1',
+        expect.objectContaining({ paymentId: 't9', amountSat: 1000 }),
+      );
+      expect(store.prepareSend.mock.calls[0][1].package).toEqual(transfer);
+      // The swap is no publish of the send: nothing is claimed, published or failed.
+      expect(store.claimPublish).not.toHaveBeenCalled();
+      expect(store.publishedSend).not.toHaveBeenCalled();
+      expect(store.failSend).not.toHaveBeenCalled();
+    });
+
+    it(`gives up after ${MAX_PREPARE_SWAPS} swaps and stores no package`, async () => {
+      const { wallets, store, sdk } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'lnbc1', null)]);
+      sdk.buildUnsignedTransferPackage.mockImplementation(async () => swap());
+      sdk.publishSignedTransferPackage.mockImplementation(async () => ({ type: 'swapCompleted' }));
+      await wallets.requests();
+      await wallets.idle();
+      expect(sdk.publishSignedTransferPackage).toHaveBeenCalledTimes(MAX_PREPARE_SWAPS);
+      expect(sdk.buildUnsignedTransferPackage).toHaveBeenCalledTimes(MAX_PREPARE_SWAPS + 1);
+      expect(store.prepareSend).not.toHaveBeenCalled();
+      expect(store.failSend).toHaveBeenCalledWith('s1', 'unsupported-package');
+    });
+
+    it('fails the send when the swap is answered as a payment', async () => {
+      const { wallets, store, sdk } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'lnbc1', null)]);
+      sdk.buildUnsignedTransferPackage.mockResolvedValueOnce(swap());
+      sdk.publishSignedTransferPackage.mockResolvedValueOnce({ type: 'paymentSent', payment: payment({ id: 'x' }) });
+      await wallets.requests();
+      await wallets.idle();
+      expect(sdk.buildUnsignedTransferPackage).toHaveBeenCalledTimes(1);
+      expect(store.prepareSend).not.toHaveBeenCalled();
+      expect(store.upsertPayments).not.toHaveBeenCalled();
+      expect(store.failSend).toHaveBeenCalledWith('s1', 'unsupported-package');
+    });
+
+    it('fails the send when the device refuses the swap, and publishes nothing', async () => {
+      const { wallets, store, sdk } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'lnbc1', null)]);
+      sdk.buildUnsignedTransferPackage.mockResolvedValueOnce(swap());
+      const signers = sdk.signers as { spark: Record<string, jest.Mock | ((...args: unknown[]) => Promise<unknown>)> };
+      signers.spark.prepareTransfer = jest.fn(async () => {
+        throw new SignRefusedError('policy');
+      });
+      await wallets.requests();
+      await wallets.idle();
+      expect(signers.spark.prepareTransfer).toHaveBeenCalledWith(swap().prepareTransfer);
+      expect(sdk.publishSignedTransferPackage).not.toHaveBeenCalled();
+      expect(store.prepareSend).not.toHaveBeenCalled();
+      expect(store.failSend).toHaveBeenCalledWith('s1', 'signer-refused');
+    });
+
+    it('stores a transfer package that names no transfer id or fee without a payment id', async () => {
+      const { wallets, store, sdk } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'lnbc1', null)]);
+      sdk.buildUnsignedTransferPackage.mockResolvedValueOnce({ type: 'transfer' });
+      await wallets.requests();
+      await wallets.idle();
+      expect(store.prepareSend.mock.calls).toEqual([
+        [
+          's1',
+          {
+            package: { type: 'transfer' },
+            amountSat: null,
+            feeSat: null,
+            target: undefined,
+            paymentId: null,
+            expiresAt: new Date(NOW + CONFIG.packageLifetimeMs),
+          },
+        ],
+      ]);
+    });
+
+    it('never stores a package that is no transfer for a device', async () => {
+      const { wallets, store, sdk } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'lnbc1', null)]);
+      sdk.buildUnsignedTransferPackage.mockResolvedValueOnce({ type: 'token', prepareTokenTransaction: {} });
+      await wallets.requests();
+      await wallets.idle();
+      expect(sdk.publishSignedTransferPackage).not.toHaveBeenCalled();
+      expect(store.prepareSend).not.toHaveBeenCalled();
+      expect(store.failSend).toHaveBeenCalledWith('s1', 'unsupported-package');
+    });
   });
 
   it('fails a send the SDK cannot prepare', async () => {

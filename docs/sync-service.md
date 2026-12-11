@@ -644,6 +644,14 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
   packages (`buildUnsignedTransferPackage`) and publishes the ones the device signed (`publishSignedTransferPackage`);
   `spark.purge` removes closed sign requests after a day. Errors are stored as short codes, never as SDK text. The
   database listener runs `spark.sessions` on `spark_session` and `spark.requests` on `spark_receive` and `spark_send`.
+- **Leaf swaps.** A wallet holds its sats in leaves of fixed values. When they do not add up to the amount of a send,
+  SDK `0.28.3` answers `buildUnsignedTransferPackage` with a `swap` package first: a transfer of leaves to the SSP,
+  which sends leaves of the same value in the needed denominations back. Nothing leaves the wallet, so the swap is no
+  package for the user to confirm: the sync service carries it out while it prepares the send. It asks the device for
+  the signature as a sign request of that send (`prepareTransfer`; a device signs one without a confirmation only when
+  the receiver is the SSP it has pinned), publishes the swap, lets the SDK claim the leaves that come back (sign
+  requests of the same send), and builds the package again, at most three times. Only a `transfer` package is stored
+  for the device; a send whose package is anything else in the end fails as `unsupported-package`.
 - **Publishing once.** A signed send is claimed (`publishing`) before its package goes to the operators and is never
   published again. Any error of the publish, and a publish that a stop interrupted, leaves it `unknown`: the SDK's
   error text does not tell reliably whether the package reached the operators. A sync then looks for its payment (the

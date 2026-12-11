@@ -4,6 +4,7 @@ import {
   SdkChainService,
   SdkInstance,
   SdkPayment,
+  SdkSignerObject,
   SdkUnsignedPackage,
   SparkSdkLoader,
 } from './sdk-port';
@@ -55,7 +56,20 @@ export function sparkReopenDelayMs(failures: number): number {
  * A short, stable code for an error of the SDK or the signer bridge. The SDK's message text is matched, never stored:
  * it may carry addresses or invoice data.
  */
+/** How many leaf swaps one prepare may run before it gives up; one is the rule. */
+export const MAX_PREPARE_SWAPS = 3;
+
+/** A prepare ended with a package the sync service does not hand to a device (`unsupported-package`). */
+export class UnsupportedPackageError extends Error {
+  constructor() {
+    super('unsupported package');
+  }
+}
+
 export function sparkErrorCode(error: unknown): string {
+  if (error instanceof UnsupportedPackageError) {
+    return 'unsupported-package';
+  }
   if (error instanceof SignRefusedError) {
     return 'signer-refused';
   }
@@ -152,6 +166,8 @@ type Wallet = {
   identityPublicKey: string;
   state: 'opening' | 'open' | 'closing';
   sdk?: SdkInstance;
+  /** The proxy signers of the wallet's SDK instance; the sync service asks them itself only for a leaf swap. */
+  signers?: { spark: SdkSignerObject };
   job: SignJob;
   tail: Promise<void>;
   /** Keys of the work queued or running, so a job does not queue the same work twice. */
@@ -400,14 +416,16 @@ export class SparkWallets {
     try {
       await this.deps.store.setWalletState(accountId, { status: 'connecting' });
       const module = await this.deps.loader.load();
+      const signers = proxySigners(this.deps.bridge, accountId, identityPublicKey, () => wallet.job);
       sdk = await buildSparkSdk(module, {
         network: SPARK_NETWORK,
         apiKey: this.deps.config.apiKey,
         storage: this.deps.config.storage,
         chain: this.deps.chain,
         identityPublicKey,
-        signers: proxySigners(this.deps.bridge, accountId, identityPublicKey, () => wallet.job),
+        signers,
       });
+      wallet.signers = signers;
       // A consistency check only: the proxy signer answers the identity from the session. That the device holds its key
       // is proven when the session starts (wallet-api, SparkService.startSession), and the operators check every
       // signature.
@@ -700,7 +718,7 @@ export class SparkWallets {
         paymentRequest: { type: 'input', input: request.destination },
         ...(request.amountSats !== null ? { amount: BigInt(request.amountSats) } : {}),
       });
-      const unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
+      const unsigned = await this.transferPackage(wallet, sdk, prepareResponse);
       if (wallet.state !== 'open') {
         return;
       }
@@ -721,6 +739,41 @@ export class SparkWallets {
     } finally {
       wallet.preparing--;
     }
+  }
+
+  /**
+   * The package of a send that the device checks and signs: the SDK's `transfer` package. When the wallet's leaves do
+   * not add up to the amount, SDK 0.28.3 answers with a `swap` package first: a transfer of leaves to the SSP, which
+   * sends leaves of the same value in the needed denominations back; nothing leaves the wallet. The sync service
+   * carries that swap out itself, here, before the user is asked: the device signs it as a sign request of this send
+   * (`prepareTransfer`, which a device signs without a confirmation only when the receiver is the SSP it has pinned,
+   * `@dfx.swiss/wallet`), the SDK publishes it and claims the leaves that come back, and the package is built again.
+   * Anything else than a `transfer` package in the end (a token package, or still a swap after `MAX_PREPARE_SWAPS`)
+   * fails the send as `unsupported-package`; it is never stored for a device.
+   */
+  private async transferPackage(
+    wallet: Wallet,
+    sdk: SdkInstance,
+    prepareResponse: unknown,
+  ): Promise<SdkUnsignedPackage> {
+    let unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
+    for (let swaps = 0; unsigned.type === 'swap' && swaps < MAX_PREPARE_SWAPS; swaps++) {
+      const sign = (wallet.signers as { spark: SdkSignerObject }).spark.prepareTransfer as (
+        request: unknown,
+      ) => Promise<unknown>;
+      const signed = await sign(unsigned.prepareTransfer);
+      const outcome = await sdk.publishSignedTransferPackage({
+        signedPackage: { unsigned, signature: { type: 'transfer', signed } },
+      });
+      if (outcome.type !== 'swapCompleted') {
+        throw new UnsupportedPackageError();
+      }
+      unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
+    }
+    if (unsigned.type !== 'transfer') {
+      throw new UnsupportedPackageError();
+    }
+    return unsigned;
   }
 
   /**
