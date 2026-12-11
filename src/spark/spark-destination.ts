@@ -36,8 +36,19 @@ export function readSparkInput(raw: string): SparkInput | undefined {
   return undefined;
 }
 
+/** What a send may go to, as `readSparkInput` reads it; undefined for everything else, also for another network. */
+export function readSparkDestination(raw: string): SparkInput | undefined {
+  const input = readSparkInput(raw);
+  return input && input.network === sparkNetwork() ? input : undefined;
+}
+
 /** Classifies what the user pasted or scanned (see `readSparkInput`); undefined for everything a send may not go to. */
 export function classifySparkDestination(raw: string): SparkDestination | undefined {
-  const input = readSparkInput(raw);
-  return input && input.network === sparkNetwork() ? { kind: input.kind, destination: input.destination } : undefined;
+  const input = readSparkDestination(raw);
+  return input ? { kind: input.kind, destination: input.destination } : undefined;
+}
+
+/** The kind of a stored send destination: the endpoints store an invoice in lower case, so by its prefix. */
+export function sparkDestinationKind(destination: string): SparkDestination['kind'] {
+  return destination.startsWith(sparkNetwork().invoicePrefix) ? 'bolt11' : 'sparkAddress';
 }

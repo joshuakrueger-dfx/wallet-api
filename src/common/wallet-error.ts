@@ -12,10 +12,15 @@ export type WalletErrorBody = {
   retryable?: boolean;
   /** For `PaymentUnresolved`: the prepared payment that is still being sent. */
   prepareId?: string;
+  /** For `SparkInvoiceSendOpen`: the send of the account that holds the invoice. */
+  sendId?: string;
 };
 
-/** Fields an error may carry besides its code; only `prepareId` exists today. */
-export type WalletErrorDetails = { prepareId?: string };
+/**
+ * Fields an error may carry besides its code: `prepareId` (`PaymentUnresolved`) and `sendId` (`SparkInvoiceSendOpen`:
+ * the Spark send that holds the invoice).
+ */
+export type WalletErrorDetails = { prepareId?: string; sendId?: string };
 
 export function walletError(status: number, code: string, details: WalletErrorDetails = {}): HttpException {
   const entry = WALLET_ERROR_CATALOG[code];
@@ -66,7 +71,13 @@ export const WalletErrors = {
   sparkTooManyOpenRequests: () => walletError(429, 'SparkTooManyOpenRequests'),
   sparkDestinationUnsupported: () => walletError(400, 'SparkDestinationUnsupported'),
   sparkAmountRequired: () => walletError(400, 'SparkAmountRequired'),
-  sparkInvoiceSendOpen: () => walletError(409, 'SparkInvoiceSendOpen'),
+  sparkInvoiceSendOpen: (sendId?: string) => walletError(409, 'SparkInvoiceSendOpen', sendId ? { sendId } : {}),
+  sparkInvoiceExpired: () => walletError(410, 'SparkInvoiceExpired'),
+  sparkAmountConflict: () => walletError(400, 'SparkAmountConflict'),
+  sparkAmountInvalid: () => walletError(400, 'SparkAmountInvalid'),
+  sparkRequestIdConflict: () => walletError(409, 'SparkRequestIdConflict'),
+  // The code of the price routes: no price of `price_quote` that is fresh enough to convert with.
+  pricesNotSynced: () => walletError(503, 'PricesNotSynced'),
   // `POST /v1/wallet/destination` (README.md, "Destination"); in the catalog, so each carries a sentence for the user.
   destinationUnrecognized: () => walletError(400, 'DestinationUnrecognized'),
   destinationUnsupported: () => walletError(400, 'DestinationUnsupported'),

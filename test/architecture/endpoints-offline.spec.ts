@@ -70,6 +70,7 @@ const SPARK_REFUSED_REQUEST = '00000000-0000-4000-8000-0000000005a2';
 const SPARK_RECEIVE = '00000000-0000-4000-8000-0000000005b1';
 const SPARK_SEND = '00000000-0000-4000-8000-0000000005c1';
 const SPARK_REFUSED_SEND = '00000000-0000-4000-8000-0000000005c2';
+const SPARK_RENEWED_SEND = '00000000-0000-4000-8000-0000000005c3';
 
 /** The transaction the receipt case renders: the stored previous transaction of storeSyncedChain, paying RECEIVE. */
 const RECEIPT_TXID = spendableUtxo(100_000, 'f').txid;
@@ -131,6 +132,11 @@ type Context = {
   revokeBody: () => Promise<unknown>;
   passwordChangeBody: () => Promise<unknown>;
   sparkSessionBody: () => Promise<unknown>;
+  /**
+   * The body of a Spark send in fiat, after the sync service wrote the price again: a send is converted only with a
+   * price of the last 60 seconds, and the cases before this one may take longer.
+   */
+  sparkFiatSendBody: () => Promise<unknown>;
   /** The body of combine (two PSBTs, each signed by one key) or submit (one PSBT with both signatures). */
   ultraBody: (route: 'combine' | 'submit') => Promise<unknown>;
   /**
@@ -560,6 +566,24 @@ function cases(context: Context): Case[] {
       path: `/v1/wallet/spark/send/${SPARK_SEND}/signature`,
       session: true,
       json: { signature: { type: 'transfer', signed: {} } },
+    },
+    // A send with a request id and an amount in fiat: converted with the price the sync service wrote (price_quote).
+    {
+      route: 'POST /v1/wallet/spark/send',
+      label: 'Spark send request in fiat with a request id',
+      status: 201,
+      method: 'POST',
+      path: '/v1/wallet/spark/send',
+      session: true,
+      json: () => context.sparkFiatSendBody(),
+    },
+    {
+      route: 'POST /v1/wallet/spark/send/:id/renew',
+      label: 'Spark send renewal',
+      status: 201,
+      method: 'POST',
+      path: `/v1/wallet/spark/send/${SPARK_RENEWED_SEND}/renew`,
+      session: true,
     },
     {
       route: 'POST /v1/wallet/spark/send/:id/refusal',
@@ -1064,6 +1088,15 @@ describe('architecture rule: every wallet-api endpoint answers from its own data
         signature: signSparkMessage(1n, issued.message),
       };
     },
+    // What the price job of the sync service writes every 30 seconds.
+    sparkFiatSendBody: async () => {
+      await app.get(DataSource).query(`UPDATE "price_quote" SET "source_time" = now(), "synced_at" = now()`);
+      return {
+        destination: VALID_SPARK_ADDRESS,
+        amountFiat: { amount: '10.50', currency: 'chf' },
+        clientRequestId: '00000000-0000-4000-8000-0000000005d1',
+      };
+    },
     // The payment the prepare case stored; two of the test keys sign it, as two devices would.
     ultraBody: async (route) => {
       const [prepared] = await app.get(DataSource).query(
@@ -1309,7 +1342,7 @@ async function storeSparkRows(dataSource: DataSource): Promise<void> {
     `INSERT INTO spark_receive_request (id, wallet_account_id, method, amount_sats) VALUES ($1, $2, 'bolt11', 1000)`,
     [SPARK_RECEIVE, ACCOUNT_ID],
   );
-  for (const id of [SPARK_SEND, SPARK_REFUSED_SEND]) {
+  for (const id of [SPARK_SEND, SPARK_REFUSED_SEND, SPARK_RENEWED_SEND]) {
     await dataSource.query(
       `INSERT INTO spark_send_request (id, wallet_account_id, destination, amount_sats, status, package, prepared_at, expires_at)
        VALUES ($1, $2, $3, 1000, 'prepared', '{}', now(), now() + interval '1 hour')`,

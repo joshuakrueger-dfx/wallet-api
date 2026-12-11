@@ -233,9 +233,17 @@ above in three points, on purpose:
 - **LNURL and Lightning addresses:** refused as send destinations (wallet-api accepts a Spark address or a BOLT11
   invoice only), and the SDK's LNURL client refuses every call. A resolver with the SSRF checks in the sync service is
   open; until then a Lightning address can be paid only with a BOLT11 invoice obtained for it first.
-- **Prices:** the SDK's fiat service refuses every call; fiat rates for Spark from `price_quote` are open.
+- **Prices:** the SDK's fiat service refuses every call. A send amount in fiat is converted by the endpoint
+  (`POST /v1/wallet/spark/send`, `amountFiat`) with the price of `price_quote`, once, and stored with the price used;
+  the SDK only ever gets sats (README.md, "Spark sends").
 
 These open items, and the measurement above, block switching Spark on; they do not block merging S2 while Spark is off.
+
+**After S2: request ids and renewals.** A send takes a request id of the device, so a request that is sent again
+answers the same send, and a prepared send the device has not signed can be renewed when its package ran out
+(`POST /v1/wallet/spark/send/:id/renew`); migration `1799140000000-SparkSendRenew` lets only an unsigned send go back
+to `requested`, so a renewal never leads to a second publish (README.md, "Spark sends";
+[sync-service.md](sync-service.md), "Renewed sends").
 
 ## 8. Reproducing the measurements
 

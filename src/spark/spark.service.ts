@@ -1,9 +1,30 @@
 import { decodeSparkAddress } from '../addresses/spark-address';
 import { WalletErrors } from '../common/wallet-error';
-import { classifySparkDestination } from './spark-destination';
+import { priceFreshness } from '../prices/price-freshness';
+import { QUOTE_FRESH_MS } from '../prices/price-periods';
+import { bolt11ExpiresAt } from './bolt11';
+import { readSparkDestination, readSparkInput, sparkDestinationKind } from './spark-destination';
+import { FiatAmount, fiatToSats, readFiatAmount, sameFiatAmount } from './spark-fiat';
 import { SparkIdentityProof, SparkIdentityProofs, SparkIdentityPurpose } from './spark-identity-proof';
 import { SPARK_SESSION_LIVE_SECONDS } from './spark-session';
-import { PaymentRow, ReceiveRow, SendRow, SignRequestRow, SparkStore, isOpenIdentityConflict } from './spark.store';
+import {
+  PaymentRow,
+  ReceiveRow,
+  SendFiat,
+  SendRow,
+  SignRequestRow,
+  SparkStore,
+  isOpenIdentityConflict,
+} from './spark.store';
+
+/** What `POST /v1/wallet/spark/send` takes: the destination and at most one of the two amounts. */
+export type SparkSendRequest = {
+  destination: string;
+  amountSats?: number;
+  /** `{ amount, currency }`; checked here, so a malformed one answers 400 `SparkAmountInvalid`. */
+  amountFiat?: unknown;
+  clientRequestId?: string;
+};
 
 export const SPARK_LIMITS = {
   /** Open receive requests, and open sends (requested, prepared, signed or publishing), per account. */
@@ -53,9 +74,25 @@ function receiveView(row: ReceiveRow) {
   return { ...row, createdAt: iso(row.createdAt), updatedAt: iso(row.updatedAt) };
 }
 
+/** When the invoice of a stored destination expires; null for a Spark address, and for text the decoder does not read. */
+function invoiceExpiresAt(destination: string): Date | null {
+  const input = readSparkInput(destination);
+  return input?.kind === 'bolt11' ? bolt11ExpiresAt(input.invoice) : null;
+}
+
+/**
+ * A send as the routes answer it: the row, what its destination is (`kind`, and for an invoice when it expires), and
+ * for an amount entered in fiat that amount and the price it was converted with (`rate`), so the client can show fiat
+ * next to the sats and the fee.
+ */
 function sendView(row: SendRow) {
+  const { fiat, ...send } = row;
   return {
-    ...row,
+    ...send,
+    kind: sparkDestinationKind(row.destination),
+    invoiceExpiresAt: iso(invoiceExpiresAt(row.destination)),
+    amountFiat: fiat ? { amount: fiat.amount, currency: fiat.currency } : null,
+    rate: fiat ? { currency: fiat.currency, price: fiat.price, time: iso(fiat.priceTime) } : null,
     createdAt: iso(row.createdAt),
     preparedAt: iso(row.preparedAt),
     signedAt: iso(row.signedAt),
@@ -230,31 +267,107 @@ export class SparkService {
   }
 
   /**
-   * Stores a send to a Spark address or a BOLT11 invoice (see `classifySparkDestination`); everything else, also a
-   * blank destination, is refused before a request exists. A Spark address carries no amount, so it needs one.
+   * Stores a send to a Spark address or a BOLT11 invoice (see `readSparkDestination`); everything else, also a blank
+   * destination, is refused before a request exists. A Spark address carries no amount, so it needs one, in sats or in
+   * fiat (never both). An amount in fiat is converted to sats here, once, with the current price of `price_quote`,
+   * rounded up; the send keeps the amount and the price.
+   *
+   * `clientRequestId` makes the request safe to send again: the id of a send the account already has answers that
+   * send, whatever became of it, and stores nothing; with another destination or amount it answers 409
+   * `SparkRequestIdConflict`. A request that is sent again is not checked against the clock or the price a second time.
    */
-  async createSend(accountId: string, request: { destination: string; amountSats?: number }) {
-    const destination = classifySparkDestination(request.destination);
+  async createSend(accountId: string, request: SparkSendRequest) {
+    if (request.amountSats !== undefined && request.amountFiat !== undefined) {
+      throw WalletErrors.sparkAmountConflict();
+    }
+    const amountFiat = request.amountFiat === undefined ? null : readFiatAmount(request.amountFiat);
+    if (amountFiat === undefined) {
+      throw WalletErrors.sparkAmountInvalid();
+    }
+    const destination = readSparkDestination(request.destination);
     if (!destination) {
       throw WalletErrors.sparkDestinationUnsupported();
     }
-    if (destination.kind === 'sparkAddress' && request.amountSats === undefined) {
+    if (destination.kind === 'sparkAddress' && request.amountSats === undefined && !amountFiat) {
       throw WalletErrors.sparkAmountRequired();
     }
+    const asked = { destination: destination.destination, amountSats: request.amountSats ?? null, amountFiat };
+    const clientRequestId = request.clientRequestId?.toLowerCase() ?? null;
+    const known = clientRequestId ? await this.store.sendByClientRequest(accountId, clientRequestId) : undefined;
+    if (known) {
+      return this.sameSend(known, asked);
+    }
+    if (destination.kind === 'bolt11' && bolt11ExpiresAt(destination.invoice).getTime() <= this.now()) {
+      throw WalletErrors.sparkInvoiceExpired();
+    }
+    const fiat = amountFiat ? await this.convert(amountFiat) : null;
     // One unsettled send per invoice: the outcome of a send to an invoice is also settled by the invoice, which two
     // sends would share.
-    const row = await this.store.createSend(
+    const stored = await this.store.createSend(
       accountId,
-      { destination: destination.destination, amountSats: request.amountSats ?? null },
+      {
+        destination: asked.destination,
+        amountSats: fiat ? fiat.amountSats : asked.amountSats,
+        clientRequestId,
+        fiat: fiat ? fiat.stored : null,
+      },
       SPARK_LIMITS.maxOpenRequests,
     );
-    if (!row) {
-      if (destination.kind === 'bolt11' && (await this.store.hasUnsettledSendTo(accountId, destination.destination))) {
-        throw WalletErrors.sparkInvoiceSendOpen();
+    if (!stored) {
+      const open =
+        destination.kind === 'bolt11' ? await this.store.unsettledSendTo(accountId, asked.destination) : undefined;
+      if (open) {
+        throw WalletErrors.sparkInvoiceSendOpen(open);
       }
       throw WalletErrors.sparkTooManyOpenRequests();
     }
+    // A request with the same id that was stored between the lookup above and the insert.
+    return stored.created ? sendView(stored.row) : this.sameSend(stored.row, asked);
+  }
+
+  /**
+   * Answers the send a request id already has when the request asks for the same destination and the same amount (in
+   * sats, or the same fiat amount and currency: its sats were fixed by the first request); 409
+   * `SparkRequestIdConflict` otherwise.
+   */
+  private sameSend(
+    row: SendRow,
+    asked: { destination: string; amountSats: number | null; amountFiat: FiatAmount | null },
+  ) {
+    const sameAmount = asked.amountFiat
+      ? row.fiat !== null &&
+        row.fiat.currency === asked.amountFiat.currency &&
+        sameFiatAmount(row.fiat.amount, asked.amountFiat.amount)
+      : row.fiat === null && row.amountSats === asked.amountSats;
+    if (row.destination !== asked.destination || !sameAmount) {
+      throw WalletErrors.sparkRequestIdConflict();
+    }
     return sendView(row);
+  }
+
+  /**
+   * Converts a fiat amount to sats with the current price the sync service keeps. A missing price, or one older than
+   * the price routes call fresh, answers 503 `PricesNotSynced`, the code of those routes: a send is never converted
+   * with a stale price.
+   */
+  private async convert(amountFiat: FiatAmount): Promise<{ amountSats: number; stored: SendFiat }> {
+    const quote = await this.store.quote(amountFiat.currency);
+    if (!quote || priceFreshness(quote.syncedAt, QUOTE_FRESH_MS, this.now()).stale) {
+      throw WalletErrors.pricesNotSynced();
+    }
+    const amountSats = fiatToSats(amountFiat.amount, quote.price);
+    if (amountSats === undefined) {
+      throw WalletErrors.sparkAmountInvalid();
+    }
+    return {
+      amountSats,
+      stored: {
+        amount: amountFiat.amount,
+        currency: amountFiat.currency,
+        price: quote.price,
+        priceTime: quote.sourceTime,
+      },
+    };
   }
 
   async send(accountId: string, id: string) {
@@ -285,6 +398,61 @@ export class SparkService {
       await this.failedSendClose(accountId, id);
     }
     return this.send(accountId, id);
+  }
+
+  /**
+   * Sends a prepared send the device has not signed back to be prepared again, and answers it: one whose package is
+   * still valid, one whose package has run out, and one the sync service set `expired` for that. This is the way on
+   * when a package expired before the user confirmed it. A send that is `requested` already (renewed before, or not
+   * prepared yet) is answered as it is, so the request can be sent again.
+   *
+   * 409 `SparkRequestClosed` for a send the device signed or that has ended otherwise (signed, publishing, published,
+   * unknown, failed, refused, or expired after its signature): it is never prepared a second time. 410
+   * `SparkInvoiceExpired` when the invoice itself has expired: no new package could pay it. Renewing an `expired` send
+   * opens it again, so it answers 409 `SparkInvoiceSendOpen` when another send holds its invoice by now, and 429
+   * `SparkTooManyOpenRequests` at the open cap.
+   */
+  async renewSend(accountId: string, id: string) {
+    const row = await this.store.send(accountId, id);
+    if (!row) {
+      throw WalletErrors.sparkRequestNotFound();
+    }
+    if (row.status === 'requested') {
+      return sendView(row);
+    }
+    if ((row.status !== 'prepared' && row.status !== 'expired') || row.signedAt !== null) {
+      throw WalletErrors.sparkRequestClosed();
+    }
+    const expiresAt = invoiceExpiresAt(row.destination);
+    if (expiresAt && expiresAt.getTime() <= this.now()) {
+      throw WalletErrors.sparkInvoiceExpired();
+    }
+    if (!(await this.store.renewSend(accountId, id, SPARK_LIMITS.maxOpenRequests))) {
+      await this.failedRenew(accountId, id);
+    }
+    return this.send(accountId, id);
+  }
+
+  /**
+   * Throws the error of a renewal that changed nothing, read from the send as it is now; returns for a send that is
+   * `requested` (another request renewed it meanwhile).
+   */
+  private async failedRenew(accountId: string, id: string): Promise<void> {
+    const row = await this.store.send(accountId, id);
+    if (!row) {
+      throw WalletErrors.sparkRequestNotFound();
+    }
+    if (row.status === 'requested') {
+      return;
+    }
+    if (row.status !== 'expired' || row.signedAt !== null) {
+      throw WalletErrors.sparkRequestClosed();
+    }
+    const open = await this.store.unsettledSendTo(accountId, row.destination);
+    if (open) {
+      throw WalletErrors.sparkInvoiceSendOpen(open);
+    }
+    throw WalletErrors.sparkTooManyOpenRequests();
   }
 
   /** Throws the error of a signature or refusal that changed nothing: unknown, expired, or no longer prepared. */

@@ -1,4 +1,17 @@
-import { IsDefined, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsDefined,
+  IsIn,
+  IsInt,
+  IsObject,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Length,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 /** 21 million BTC in sats: no amount can be larger. */
 export const MAX_SATS = 2_100_000_000_000_000;
@@ -112,6 +125,24 @@ export class CreateSparkSendDto {
   @Min(1)
   @Max(MAX_SATS)
   amountSats?: number;
+
+  /**
+   * The amount in fiat instead of `amountSats`: `{ amount, currency }`, `amount` a decimal string with at most nine
+   * digits before the point and at most two after it, above zero, `currency` one of `chf`, `eur`, `usd`. Only the JSON
+   * type is checked here; the service checks the rest and answers 400 `SparkAmountInvalid`, and 400
+   * `SparkAmountConflict` when `amountSats` is given as well.
+   */
+  @IsOptional()
+  @IsObject()
+  amountFiat?: unknown;
+
+  /**
+   * A UUID the device makes once per payment intent and sends with every repetition of the request: the same id
+   * answers the same send instead of storing another one.
+   */
+  @IsOptional()
+  @IsUUID()
+  clientRequestId?: string;
 }
 
 export class SignSparkSendDto {

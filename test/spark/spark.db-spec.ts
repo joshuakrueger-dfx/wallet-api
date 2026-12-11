@@ -3,7 +3,14 @@ import { DataSource } from 'typeorm';
 import { decodeSparkAddress } from '../../src/addresses/spark-address';
 import { API_ROLE, SYNC_ROLE } from '../../src/database/database-roles';
 import { SPARK_TABLES } from '../../src/migrations/1798200000000-SparkWallet';
-import { SPARK_CHANNELS, SparkStore, isOpenIdentityConflict } from '../../src/spark/spark.store';
+import {
+  SPARK_CLIENT_REQUEST_INDEX,
+  SPARK_FIAT_CHECK,
+  SPARK_RENEW_TRIGGER,
+  SPARK_SEND_RENEW_API_INSERT,
+  SPARK_SEND_RENEW_COLUMNS,
+} from '../../src/migrations/1799140000000-SparkSendRenew';
+import { SPARK_CHANNELS, SendRow, SparkStore, isOpenIdentityConflict } from '../../src/spark/spark.store';
 import { VALID_SPARK_ADDRESS } from '../spark-address.fixtures';
 import { freshSchema, testDatabaseUrl } from '../sync/support/database';
 
@@ -34,6 +41,18 @@ async function tryAs(source: DataSource, role: string, sql: string, params: unkn
     await runner.rollbackTransaction();
     await runner.release();
   }
+}
+
+/** Creates a send without a request id or a fiat amount; answers its row, or undefined when it was refused. */
+async function createSend(
+  store: SparkStore,
+  account: string,
+  destination: string,
+  amountSats: number | null,
+  maxOpen: number,
+): Promise<SendRow | undefined> {
+  return (await store.createSend(account, { destination, amountSats, clientRequestId: null, fiat: null }, maxOpen))
+    ?.row;
 }
 
 describe('Spark tables, grants and the store of the endpoints (step S1)', () => {
@@ -253,6 +272,112 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
           result: result === 'ok' ? 'ok' : result.includes('permission denied') ? 'denied' : result,
         });
         expect({ role, why, result: results[results.length - 1].result }).toEqual({ role, why, result: expected });
+      }
+    });
+
+    it('lets the endpoints insert the request id and the fiat amount of a send, and nothing more', async () => {
+      const insert = (columns: string, values: string) =>
+        `INSERT INTO spark_send_request (wallet_account_id, destination, ${columns}) VALUES ('${ACCOUNT}', 'x', ${values})`;
+      const fiat = `'10.50', 'chf', 72000, now()`;
+      const checks: [string, string, string, string][] = [
+        [
+          API_ROLE,
+          insert('client_request_id', `'00000000-0000-4000-8000-0000000000c1'`),
+          'ok',
+          'the device names its request',
+        ],
+        [
+          API_ROLE,
+          insert('fiat_amount, fiat_currency, fiat_price, fiat_price_time', fiat),
+          'ok',
+          'the endpoints convert a fiat amount',
+        ],
+        [API_ROLE, insert('requested_at', 'now()'), 'denied', 'the database sets when a send was requested'],
+        [
+          API_ROLE,
+          `UPDATE spark_send_request SET requested_at = now()`,
+          'denied',
+          'only a renewal restarts the timeout',
+        ],
+        [API_ROLE, `UPDATE spark_send_request SET client_request_id = NULL`, 'denied', 'a send keeps its request id'],
+        ...['fiat_amount', 'fiat_currency', 'fiat_price', 'fiat_price_time'].map(
+          (column) =>
+            [
+              API_ROLE,
+              `UPDATE spark_send_request SET ${column} = NULL`,
+              'denied',
+              `a send keeps its ${column}: it is converted once`,
+            ] as [string, string, string, string],
+        ),
+        ...SPARK_SEND_RENEW_COLUMNS.map(
+          (column) =>
+            [
+              SYNC_ROLE,
+              `UPDATE spark_send_request SET ${column} = NULL`,
+              'denied',
+              `the sync service never writes ${column}`,
+            ] as [string, string, string, string],
+        ),
+        // The renewal itself needs no grant of its own: status and updated_at, which the endpoints may write already.
+        [
+          API_ROLE,
+          `UPDATE spark_send_request SET status = 'requested', updated_at = now() WHERE status = 'prepared'`,
+          'ok',
+          'the device renews a prepared send',
+        ],
+      ];
+      for (const [role, sql, expected, why] of checks) {
+        const result = await tryAs(owner, role, sql);
+        expect({
+          role,
+          why,
+          result: result === 'ok' ? 'ok' : result.includes('permission denied') ? 'denied' : result,
+        }).toEqual({ role, why, result: expected });
+      }
+      // The whole of what the endpoints may write to a send, column by column.
+      const privileges: { privilege: string; columns: string[] }[] = await owner.query(
+        `SELECT privilege_type AS privilege, array_agg(column_name::text ORDER BY column_name::text) AS columns
+         FROM information_schema.column_privileges
+         WHERE table_name = 'spark_send_request' AND grantee = $1 AND privilege_type <> 'SELECT'
+         GROUP BY privilege_type ORDER BY privilege_type`,
+        [API_ROLE],
+      );
+      expect(privileges).toEqual([
+        {
+          privilege: 'INSERT',
+          columns: ['amount_sats', 'destination', 'wallet_account_id', ...SPARK_SEND_RENEW_API_INSERT].sort(),
+        },
+        { privilege: 'UPDATE', columns: ['error_code', 'signature', 'signed_at', 'status', 'updated_at'] },
+      ]);
+      expect([...SPARK_SEND_RENEW_API_INSERT]).toEqual([
+        'client_request_id',
+        'fiat_amount',
+        'fiat_currency',
+        'fiat_price',
+        'fiat_price_time',
+      ]);
+    });
+
+    it('keeps the fiat columns of a send all set or all empty', async () => {
+      const partial = await tryAs(
+        owner,
+        API_ROLE,
+        `INSERT INTO spark_send_request (wallet_account_id, destination, fiat_amount) VALUES ('${ACCOUNT}', 'x', 1)`,
+      );
+      expect(partial).toContain(SPARK_FIAT_CHECK);
+      for (const [column, value] of [
+        ['fiat_amount', '0'],
+        ['fiat_currency', `'gbp'`],
+        ['fiat_price', '0'],
+      ]) {
+        const values = { fiat_amount: '1', fiat_currency: `'chf'`, fiat_price: '1', [column]: value };
+        const result = await tryAs(
+          owner,
+          API_ROLE,
+          `INSERT INTO spark_send_request (wallet_account_id, destination, fiat_amount, fiat_currency, fiat_price, fiat_price_time)
+           VALUES ('${ACCOUNT}', 'x', ${values.fiat_amount}, ${values.fiat_currency}, ${values.fiat_price}, now())`,
+        );
+        expect(result).toContain('violates check constraint');
       }
     });
 
@@ -542,9 +667,7 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
     });
 
     it('creates send requests up to the open limit and stores the signature of a prepared package once', async () => {
-      const send = (await store.createSend(ACCOUNT, { destination: 'spark1x', amountSats: 1000 }, 2)) as {
-        id: string;
-      };
+      const send = (await createSend(store, ACCOUNT, 'spark1x', 1000, 2)) as SendRow;
       expect(send).toMatchObject({
         destination: 'spark1x',
         amountSats: 1000,
@@ -552,16 +675,14 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
         package: null,
       });
       // One unsettled send per invoice: a second one to the same invoice is refused, also below the open limit.
-      const unprepared = (await store.createSend(ACCOUNT, { destination: 'lnbc1', amountSats: null }, 3)) as {
-        id: string;
-      };
-      expect(await store.createSend(ACCOUNT, { destination: 'lnbc1', amountSats: null }, 3)).toBeUndefined();
-      expect(await store.hasUnsettledSendTo(ACCOUNT, 'lnbc1')).toBe(true);
-      expect(await store.hasUnsettledSendTo(OTHER, 'lnbc1')).toBe(false);
-      expect(await store.createSend(OTHER, { destination: 'lnbc1', amountSats: null }, 3)).toBeDefined();
+      const unprepared = (await createSend(store, ACCOUNT, 'lnbc1', null, 3)) as SendRow;
+      expect(await createSend(store, ACCOUNT, 'lnbc1', null, 3)).toBeUndefined();
+      expect(await store.unsettledSendTo(ACCOUNT, 'lnbc1')).toBe(unprepared.id);
+      expect(await store.unsettledSendTo(OTHER, 'lnbc1')).toBeUndefined();
+      expect(await createSend(store, OTHER, 'lnbc1', null, 3)).toBeDefined();
       // A Spark address may have several open sends.
-      expect(await store.createSend(ACCOUNT, { destination: 'spark1x', amountSats: 5 }, 3)).toBeDefined();
-      expect(await store.createSend(ACCOUNT, { destination: 'x', amountSats: null }, 3)).toBeUndefined();
+      expect(await createSend(store, ACCOUNT, 'spark1x', 5, 3)).toBeDefined();
+      expect(await createSend(store, ACCOUNT, 'x', null, 3)).toBeUndefined();
 
       // Not prepared yet: nothing to sign.
       expect(await store.signSend(ACCOUNT, send.id, { type: 'transfer' })).toBe(false);
@@ -592,14 +713,14 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       expect(await store.send(OTHER, send.id)).toBeUndefined();
 
       // All three sends are still open. Only a prepared send can be refused, and only by its account.
-      expect(await store.createSend(ACCOUNT, { destination: 'x', amountSats: null }, 3)).toBeUndefined();
+      expect(await createSend(store, ACCOUNT, 'x', null, 3)).toBeUndefined();
       expect(await store.refuseSend(ACCOUNT, send.id, 'user-declined')).toBe(false);
       expect(await store.refuseSend(OTHER, unprepared.id, 'user-declined')).toBe(false);
       expect(await store.refuseSend(ACCOUNT, unprepared.id, 'user-declined')).toBe(true);
       expect(await store.send(ACCOUNT, unprepared.id)).toMatchObject({ status: 'refused', errorCode: 'user-declined' });
       // A refused send no longer counts as open, nor against its invoice.
-      expect(await store.hasUnsettledSendTo(ACCOUNT, 'lnbc1')).toBe(false);
-      expect(await store.createSend(ACCOUNT, { destination: 'lnbc1', amountSats: null }, 3)).toBeDefined();
+      expect(await store.unsettledSendTo(ACCOUNT, 'lnbc1')).toBeUndefined();
+      expect(await createSend(store, ACCOUNT, 'lnbc1', null, 3)).toBeDefined();
 
       await notified(5);
       const ids = [send.id, unprepared.id];
@@ -614,8 +735,8 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       const second = await asRoleSource(API_ROLE);
       try {
         const results = await Promise.all([
-          store.createSend(OTHER, { destination: 'lnbc1race', amountSats: null }, 10),
-          new SparkStore(second).createSend(OTHER, { destination: 'lnbc1race', amountSats: null }, 10),
+          createSend(store, OTHER, 'lnbc1race', null, 10),
+          createSend(new SparkStore(second), OTHER, 'lnbc1race', null, 10),
         ]);
         expect(results.filter((row) => row !== undefined)).toHaveLength(1);
         expect(
@@ -624,6 +745,288 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       } finally {
         await second.destroy();
       }
+    });
+
+    describe('request ids, fiat amounts and renewals', () => {
+      const REQUEST = '00000000-0000-4000-8000-0000000000c9';
+      const PRICE_TIME = new Date('2026-12-01T12:00:00.000Z');
+      let account: string;
+      let accounts = 0;
+
+      /** A fresh account for each test, so the open cap and the invoices of the tests above do not count. */
+      beforeEach(async () => {
+        accounts += 1;
+        account = `00000000-0000-4000-8000-0000000b${String(accounts).padStart(4, '0')}`;
+        await owner.query('INSERT INTO wallet_account (id) VALUES ($1)', [account]);
+      });
+
+      /** What the sync service writes when it has built the package. */
+      async function prepare(id: string, expires = `now() + interval '1 hour'`): Promise<void> {
+        await sync.query(
+          `UPDATE spark_send_request SET status = 'prepared', package = '{"type":"transfer"}', amount_sat = 1000,
+             fee_sat = 3, target = '{"type":"lightning"}', payment_id = 'transfer-1', prepared_at = now(),
+             expires_at = ${expires}, updated_at = now() WHERE id = $1`,
+          [id],
+        );
+      }
+
+      async function status(id: string): Promise<string> {
+        const [row] = await owner.query(`SELECT status FROM spark_send_request WHERE id = $1`, [id]);
+        return row.status;
+      }
+
+      it('stores the request id and the fiat amount with its price, and answers the send of an id used before', async () => {
+        const fiat = { amount: '10.5', currency: 'chf', price: 72514.31, priceTime: PRICE_TIME };
+        const first = await store.createSend(
+          account,
+          { destination: 'spark1x', amountSats: 14_480, clientRequestId: REQUEST, fiat },
+          10,
+        );
+        expect(first).toMatchObject({
+          created: true,
+          row: {
+            destination: 'spark1x',
+            amountSats: 14_480,
+            clientRequestId: REQUEST,
+            // numeric(12, 2): the amount as the database keeps it.
+            fiat: { amount: '10.50', currency: 'chf', price: 72514.31, priceTime: PRICE_TIME },
+            status: 'requested',
+          },
+        });
+        const id = first?.row.id as string;
+        // The same id again answers the stored send, whatever the request says now, and stores nothing.
+        const again = await store.createSend(
+          account,
+          { destination: 'spark1y', amountSats: 1, clientRequestId: REQUEST, fiat: null },
+          10,
+        );
+        expect(again).toEqual({ created: false, row: first?.row });
+        // Also at the open cap, and after the send has ended.
+        await sync.query(`UPDATE spark_send_request SET status = 'failed', error_code = 'x' WHERE id = $1`, [id]);
+        expect(
+          await store.createSend(
+            account,
+            { destination: 'spark1x', amountSats: 14_480, clientRequestId: REQUEST, fiat },
+            0,
+          ),
+        ).toMatchObject({ created: false, row: { id, status: 'failed' } });
+        expect(await store.sendByClientRequest(account, REQUEST)).toMatchObject({ id, clientRequestId: REQUEST });
+        expect(await store.send(account, id)).toMatchObject({ clientRequestId: REQUEST, fiat: { amount: '10.50' } });
+        expect(await store.sendByClientRequest(OTHER, REQUEST)).toBeUndefined();
+        expect(await store.sendByClientRequest(account, '00000000-0000-4000-8000-0000000000c8')).toBeUndefined();
+        expect(
+          await owner.query(`SELECT count(*)::int AS n FROM spark_send_request WHERE wallet_account_id = $1`, [
+            account,
+          ]),
+        ).toEqual([{ n: 1 }]);
+
+        // Another account may use the same id: it is unique per account.
+        expect(
+          await store.createSend(
+            OTHER,
+            { destination: 'spark1x', amountSats: 1, clientRequestId: REQUEST, fiat: null },
+            100,
+          ),
+        ).toMatchObject({ created: true, row: { clientRequestId: REQUEST, fiat: null } });
+        // A send without an id is never taken for another one without an id.
+        const plain = await createSend(store, account, 'spark1x', 1, 10);
+        expect(plain).toMatchObject({ clientRequestId: null, fiat: null });
+        expect((await createSend(store, account, 'spark1x', 1, 10))?.id).not.toBe(plain?.id);
+        // The index, not only the lookup, keeps an id unique per account.
+        const duplicate = await tryAs(
+          owner,
+          API_ROLE,
+          `INSERT INTO spark_send_request (wallet_account_id, destination, client_request_id) VALUES ($1, 'x', $2)`,
+          [account, REQUEST],
+        );
+        expect(duplicate).toContain(SPARK_CLIENT_REQUEST_INDEX);
+      });
+
+      it('stores only one send for two requests with one id that arrive at the same time', async () => {
+        const second = await asRoleSource(API_ROLE);
+        try {
+          const request = { destination: 'spark1race', amountSats: 7, clientRequestId: REQUEST, fiat: null };
+          const results = await Promise.all([
+            store.createSend(account, request, 10),
+            new SparkStore(second).createSend(account, request, 10),
+          ]);
+          expect(results.map((result) => result?.created).sort()).toEqual([false, true]);
+          expect(results[0]?.row.id).toBe(results[1]?.row.id);
+          expect(
+            await owner.query(`SELECT count(*)::int AS n FROM spark_send_request WHERE wallet_account_id = $1`, [
+              account,
+            ]),
+          ).toEqual([{ n: 1 }]);
+        } finally {
+          await second.destroy();
+        }
+      });
+
+      it('reads the current price the sync service keeps, per currency', async () => {
+        await sync.query(`DELETE FROM price_quote`);
+        expect(await store.quote('chf')).toBeUndefined();
+        await sync.query(
+          `INSERT INTO price_quote (asset, currency, price, source_time, synced_at) VALUES
+             ('btc', 'chf', 72514.31, $1, $2), ('btc', 'eur', 77810.2, $1, $2), ('eth', 'usd', 3000, $1, $2)`,
+          [PRICE_TIME, new Date(PRICE_TIME.getTime() + 5000)],
+        );
+        expect(await store.quote('chf')).toEqual({
+          price: 72514.31,
+          sourceTime: PRICE_TIME,
+          syncedAt: new Date(PRICE_TIME.getTime() + 5000),
+        });
+        expect((await store.quote('eur'))?.price).toBe(77810.2);
+        // Only the price of bitcoin converts a send.
+        expect(await store.quote('usd')).toBeUndefined();
+        expect(await tryAs(owner, API_ROLE, `UPDATE price_quote SET price = 1`)).toContain('permission denied');
+      });
+
+      it('renews a prepared send: requested again, without the old package, with the request timeout restarted', async () => {
+        const send = (await createSend(store, account, 'spark1x', 1000, 10)) as SendRow;
+        await owner.query(
+          `UPDATE spark_send_request SET created_at = now() - interval '1 day', requested_at = now() - interval '1 day'
+           WHERE id = $1`,
+          [send.id],
+        );
+        // Not prepared yet: nothing to renew.
+        expect(await store.renewSend(account, send.id, 10)).toBe(false);
+        await prepare(send.id);
+        expect(await store.send(account, send.id)).toMatchObject({ status: 'prepared', paymentId: 'transfer-1' });
+        notifications.length = 0;
+        expect(await store.renewSend(OTHER, send.id, 10)).toBe(false);
+        expect(await store.renewSend(account, send.id, 10)).toBe(true);
+        expect(await store.send(account, send.id)).toMatchObject({
+          id: send.id,
+          destination: 'spark1x',
+          amountSats: 1000,
+          status: 'requested',
+          package: null,
+          amountSat: null,
+          feeSat: null,
+          target: null,
+          paymentId: null,
+          errorCode: null,
+          preparedAt: null,
+          signedAt: null,
+          expiresAt: null,
+        });
+        expect(
+          await owner.query(
+            `SELECT requested_at > now() - interval '1 minute' AS restarted,
+                    created_at < now() - interval '23 hours' AS kept, signature IS NULL AS unsigned
+             FROM spark_send_request WHERE id = $1`,
+            [send.id],
+          ),
+        ).toEqual([{ restarted: true, kept: true, unsigned: true }]);
+        expect((await notified(1)).filter((entry) => entry.channel === SPARK_CHANNELS.send)).toEqual([
+          { channel: SPARK_CHANNELS.send, payload: send.id },
+        ]);
+        // Requested already: a second renewal changes nothing.
+        expect(await store.renewSend(account, send.id, 10)).toBe(false);
+        // The sync service prepares it again, and only then can the device sign.
+        expect(await store.signSend(account, send.id, { signed: 1 })).toBe(false);
+        await prepare(send.id);
+        expect(await store.signSend(account, send.id, { signed: 1 })).toBe(true);
+      });
+
+      // Open question 5: a package that ran out must not keep its invoice from the user for ever.
+      it('lets the user on when the package of an invoice ran out: the invoice stays held, and the send is renewed', async () => {
+        const send = (await createSend(store, account, 'lnbc1held', null, 10)) as SendRow;
+        await prepare(send.id, `now() - interval '1 second'`);
+        // The package can no longer be signed, and the sync service has not set the send `expired` yet.
+        expect(await store.signSend(account, send.id, {})).toBe(false);
+        expect(await status(send.id)).toBe('prepared');
+        // A second send to the invoice is refused, and names the send that holds it.
+        expect(await createSend(store, account, 'lnbc1held', null, 10)).toBeUndefined();
+        expect(await store.unsettledSendTo(account, 'lnbc1held')).toBe(send.id);
+        // Renewing that send is the way on: no second row, the same invoice, a new package to come.
+        expect(await store.renewSend(account, send.id, 10)).toBe(true);
+        expect(await store.send(account, send.id)).toMatchObject({ status: 'requested', package: null });
+        expect(await store.unsettledSendTo(account, 'lnbc1held')).toBe(send.id);
+        expect(
+          await owner.query(`SELECT count(*)::int AS n FROM spark_send_request WHERE wallet_account_id = $1`, [
+            account,
+          ]),
+        ).toEqual([{ n: 1 }]);
+      });
+
+      it('renews a send the sync service set expired, unless its invoice or the open cap is taken by now', async () => {
+        const expire = (id: string) =>
+          sync.query(`UPDATE spark_send_request SET status = 'expired', updated_at = now() WHERE id = $1`, [id]);
+        const send = (await createSend(store, account, 'lnbc1again', null, 10)) as SendRow;
+        await prepare(send.id, `now() - interval '1 second'`);
+        await expire(send.id);
+        // An expired send no longer holds its invoice: a second send to it is stored.
+        const second = (await createSend(store, account, 'lnbc1again', null, 10)) as SendRow;
+        expect(second.id).not.toBe(send.id);
+        // The first one cannot come back while the second holds the invoice.
+        expect(await store.renewSend(account, send.id, 10)).toBe(false);
+        expect(await status(send.id)).toBe('expired');
+        expect(await store.unsettledSendTo(account, 'lnbc1again')).toBe(second.id);
+        // Once the second has ended, it can; then it holds the invoice again.
+        await prepare(second.id);
+        expect(await store.refuseSend(account, second.id, 'user-declined')).toBe(true);
+        // At the open cap an expired send stays closed (a prepared one is open already and is renewed all the same).
+        const other = (await createSend(store, account, 'spark1x', 1, 10)) as SendRow;
+        expect(await store.renewSend(account, send.id, 1)).toBe(false);
+        await prepare(other.id);
+        expect(await store.renewSend(account, other.id, 1)).toBe(true);
+        expect(await store.renewSend(account, send.id, 2)).toBe(true);
+        expect(await store.send(account, send.id)).toMatchObject({
+          status: 'requested',
+          package: null,
+          expiresAt: null,
+        });
+        expect(await store.unsettledSendTo(account, 'lnbc1again')).toBe(send.id);
+        expect(await createSend(store, account, 'lnbc1again', null, 10)).toBeUndefined();
+        // A send to a Spark address shares no invoice: its expired send is renewed next to another open one.
+        const address = (await createSend(store, account, 'spark1x', 1, 10)) as SendRow;
+        await prepare(address.id, `now() - interval '1 second'`);
+        await expire(address.id);
+        expect(await store.renewSend(account, address.id, 10)).toBe(true);
+      });
+
+      it('never renews a send the device signed or that has ended: it is published at most once', async () => {
+        const closed: [string, string][] = [
+          ['signed', `status = 'signed', signature = '{}', signed_at = now()`],
+          ['publishing', `status = 'publishing', signature = '{}', signed_at = now()`],
+          ['published', `status = 'published', signature = '{}', signed_at = now(), published_at = now()`],
+          ['unknown', `status = 'unknown', signature = '{}', signed_at = now()`],
+          ['failed', `status = 'failed', error_code = 'x'`],
+          ['refused', `status = 'refused', error_code = 'user-declined'`],
+          // Signed, but not claimed for its publish in time: the sync service set it expired.
+          ['expired', `status = 'expired', signature = '{}', signed_at = now()`],
+        ];
+        for (const [name, set] of closed) {
+          const send = (await createSend(store, account, 'spark1x', 1000, 100)) as SendRow;
+          await prepare(send.id);
+          await owner.query(`UPDATE spark_send_request SET ${set} WHERE id = $1`, [send.id]);
+          expect({ name, renewed: await store.renewSend(account, send.id, 100) }).toEqual({ name, renewed: false });
+          expect(await status(send.id)).toBe(name);
+          expect(await store.send(account, send.id)).toMatchObject({ package: { type: 'transfer' } });
+          // The database refuses the way back to `requested` for every role, also the owner of the tables.
+          const forced = await tryAs(
+            owner,
+            SYNC_ROLE,
+            `UPDATE spark_send_request SET status = 'requested' WHERE id = $1`,
+            [send.id],
+          );
+          expect(forced).toContain('only a prepared or expired send without a signature is renewed');
+          await expect(
+            owner.query(`UPDATE spark_send_request SET status = 'requested' WHERE id = $1`, [send.id]),
+          ).rejects.toThrow('only a prepared or expired send without a signature is renewed');
+          expect(await status(send.id)).toBe(name);
+        }
+        // A signature without its time counts as a signature as well.
+        const odd = (await createSend(store, account, 'spark1x', 1000, 100)) as SendRow;
+        await prepare(odd.id);
+        await owner.query(`UPDATE spark_send_request SET signature = '{}' WHERE id = $1`, [odd.id]);
+        expect(await store.renewSend(account, odd.id, 100)).toBe(false);
+        expect(await status(odd.id)).toBe('prepared');
+        await expect(
+          owner.query(`UPDATE spark_send_request SET status = 'requested' WHERE id = $1`, [odd.id]),
+        ).rejects.toThrow('only a prepared or expired send without a signature is renewed');
+      });
     });
 
     it('keeps the open cap when many requests of one account arrive at the same time', async () => {
@@ -636,7 +1039,7 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
         const all = <T>(create: (store: SparkStore, index: number) => Promise<T | undefined>) =>
           Promise.allSettled(Array.from({ length: 40 }, (_, index) => create(stores[index % stores.length], index)));
         const [sends, receives] = await Promise.all([
-          all((one, index) => one.createSend(racer, { destination: `spark1race${index}`, amountSats: 1 }, 10)),
+          all((one, index) => createSend(one, racer, `spark1race${index}`, 1, 10)),
           all((one) => one.createReceive(racer, { method: 'sparkAddress', amountSats: null, description: null }, 10)),
         ]);
         for (const results of [sends, receives]) {
@@ -656,6 +1059,56 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
         await Promise.all(sources.map((source) => source.destroy()));
       }
     });
+  });
+
+  it('adds the renewal of a send to rows that exist, and takes it away again', async () => {
+    const present = async () => ({
+      columns: (
+        await owner.query(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_name = 'spark_send_request' AND column_name = ANY($1::text[]) ORDER BY column_name`,
+          [[...SPARK_SEND_RENEW_COLUMNS]],
+        )
+      ).map((row: { column_name: string }) => row.column_name),
+      index: (await owner.query(`SELECT to_regclass($1) AS t`, [`"${SPARK_CLIENT_REQUEST_INDEX}"`]))[0].t !== null,
+      trigger: (await owner.query(`SELECT 1 FROM pg_trigger WHERE tgname = $1`, [SPARK_RENEW_TRIGGER])).length,
+      function: (await owner.query(`SELECT 1 FROM pg_proc WHERE proname = $1`, [SPARK_RENEW_TRIGGER])).length,
+    });
+    expect(await present()).toEqual({
+      columns: [...SPARK_SEND_RENEW_COLUMNS].sort(),
+      index: true,
+      trigger: 1,
+      function: 1,
+    });
+    // SparkSendRenew is the last migration.
+    await owner.undoLastMigration();
+    expect(await owner.query(`SELECT 1 FROM "migrations" WHERE "name" LIKE 'SparkSendRenew%'`)).toEqual([]);
+    expect(await present()).toEqual({ columns: [], index: false, trigger: 0, function: 0 });
+    await owner.query(`DELETE FROM spark_send_request`);
+    const [old] = await owner.query(
+      `INSERT INTO spark_send_request (wallet_account_id, destination, status, created_at)
+       VALUES ($1, 'spark1old', 'prepared', now() - interval '3 hours') RETURNING id`,
+      [ACCOUNT],
+    );
+    const [signed] = await owner.query(
+      `INSERT INTO spark_send_request (wallet_account_id, destination, status, signature, signed_at)
+       VALUES ($1, 'spark1old', 'signed', '{}', now()) RETURNING id`,
+      [ACCOUNT],
+    );
+    // Without the migration nothing in the database keeps a signed send from going back to requested.
+    const back = `UPDATE spark_send_request SET status = 'requested' WHERE id = '${signed.id}'`;
+    expect(await tryAs(owner, API_ROLE, back)).toBe('ok');
+    await owner.runMigrations();
+    expect(await tryAs(owner, API_ROLE, back)).toContain('only a prepared or expired send without a signature');
+    expect(
+      await owner.query(
+        `SELECT requested_at = created_at AS same, client_request_id, fiat_amount FROM spark_send_request WHERE id = $1`,
+        [old.id],
+      ),
+    ).toEqual([{ same: true, client_request_id: null, fiat_amount: null }]);
+    // A send stored before the migration is renewed like any other.
+    expect(await store.renewSend(ACCOUNT, old.id, 10)).toBe(true);
+    expect(await store.send(ACCOUNT, old.id)).toMatchObject({ status: 'requested', clientRequestId: null, fiat: null });
   });
 
   it('ends all but the most recently seen open session of an identity before it adds the unique index', async () => {

@@ -617,8 +617,9 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
   is the sync service's own (`src/sync/spark/spark-chain-service.ts`): tip and fee rates from `btc_chain_tip` and
   `btc_fee_estimate` of `Bitcoin`, every other chain lookup refused, so Spark's on-chain deposits and withdrawals stay
   off. The fiat service and the LNURL client refuse every call, and the SDK's external input parsers are off: wallet-api
-  accepts only Spark addresses and BOLT11 invoices as send destinations. Before Spark is switched on, fiat rates for
-  Spark (from the sync service's own price rows) are still open.
+  accepts only Spark addresses and BOLT11 invoices as send destinations. A send amount in fiat never reaches the SDK:
+  the endpoint converts it to sats with `price_quote` and stores the sats, and the SDK prepares that amount
+  (README.md, "Spark sends"). Fiat rates inside the SDK stay off.
 - **Storage.** `SPARK_STORAGE` holds the SDK's state, among it the preimages of Lightning payments and its session
   tokens. It must be a database of its own: the sync service refuses to start when it names the database of
   `SYNC_DATABASE_URL` or `DATABASE_URL`. Neither `wallet_api` nor `wallet_sync` needs access to it. All wallets share
@@ -649,6 +650,18 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
   package's transfer id, or for Lightning the same invoice paid after the package was prepared, so a payment of an
   earlier send to that invoice never counts): pending or completed marks it `published`, failed marks it `failed`,
   none leaves it `unknown`. A signed send that is not claimed within the package lifetime expires.
+- **Renewed sends.** The device can send a prepared send it has not signed back to be prepared again
+  (`POST /v1/wallet/spark/send/:id/renew`, README.md "Spark sends"): one whose package is valid or has run out, or one
+  this service set `expired`. The send is then `requested` again, without a package, a transfer id, or a signature, and
+  `spark.requests` takes it up like a new one: the wallet stops holding its old package (the send is no longer among
+  the pending ones), a new package is prepared, and only a signature of that new package makes the send `signed`. The
+  database allows the way back to `requested` only for a send that is `prepared` or `expired` and has no signature (a
+  trigger of migration `1799140000000-SparkSendRenew`, which holds for `wallet_sync` and the owner of the tables as
+  well, and clears the old package in the same step). So a send that was signed, claimed, published, or left
+  `unknown` is never prepared a second time, and "Publishing once" holds across a renewal: what is published is the one
+  package the device signed, claimed once. The request timeout (`SPARK_REQUEST_TIMEOUT_SECONDS`) of a send counts from
+  when it last became `requested` (`requested_at`: its insert, or its renewal), so a renewed send has the whole
+  timeout again. The migration gives `wallet_sync` no new right; it reads the new columns and writes none of them.
 - **Wire format** of SDK values in the tables: a `Uint8Array` is `{"$bytes":"<hex>"}`, a `bigint` is
   `{"$bigint":"<decimal>"}` (`src/sync/spark/spark-codec.ts`; the device uses the same).
 

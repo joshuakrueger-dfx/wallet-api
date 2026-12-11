@@ -169,10 +169,11 @@ The routes per family:
   `GET /v1/wallet/esplora/:blockchain/*` needs no session and answers only the paths in "Esplora proxy" below, from the
   database.
 - `spark`: `PUT /v1/wallet/addresses` with chain `spark`, `GET /v1/wallet/lnurl`,
-  `GET /v1/wallet/lightning-address/:address`, and the thirteen `/v1/wallet/spark/*` routes of "Spark" below
+  `GET /v1/wallet/lightning-address/:address`, and the fourteen `/v1/wallet/spark/*` routes of "Spark" below
   (`PUT` and `DELETE session`, `GET state`, `GET sign-requests`, `POST sign-requests/:id/answer`,
   `POST sign-requests/:id/refusal`, `GET payments`, `POST receive`, `GET receive/:id`, `POST send`, `GET send/:id`,
-  `POST send/:id/signature`, `POST send/:id/refusal`). Lightning is paid only through Spark in this wallet.
+  `POST send/:id/signature`, `POST send/:id/refusal`, `POST send/:id/renew`). Lightning is paid only through Spark in
+  this wallet.
 - `evm`: `GET /v1/wallet/ens/address`, `GET /v1/wallet/ens/name`, and `PUT /v1/wallet/addresses` with chain
   `ethereum`. The EVM JSON-RPC passthrough `POST /v1/wallet/evm/:chainId/rpc` is removed (step 8 of the sync
   migration); when EVM is switched on, it gets named endpoints over the database, and `EVM_RPC_URLS` is no longer read.
@@ -315,7 +316,8 @@ backed by a mainnet network of the registry with the same name and family.
 
 The Breez SDK runs in the sync service; the device only signs ([docs/spark-spike.md](docs/spark-spike.md)). These
 routes connect the two through the database of wallet-api only: they read and write the Spark tables of migrations
-`1798200000000-SparkWallet` and `1798360000000-SparkIdentityProof` and reach nothing else.
+`1798200000000-SparkWallet`, `1798360000000-SparkIdentityProof`, and `1799140000000-SparkSendRenew`, read the current
+price the sync service keeps (`price_quote`, for a send amount in fiat), and reach nothing else.
 
 A Spark identity is bound to an account only when the device proves that it holds the identity key: storing the Spark
 address (`PUT /v1/wallet/addresses`) and starting a session each need a signature of a challenge of
@@ -326,10 +328,13 @@ A send goes to a mainnet Spark address (with an amount) or a mainnet BOLT11 invo
 LNURL or anything else is refused before a request is stored, because the SDK would have to ask a third-party server
 about it. What counts as an invoice is decided by the decoder of section "Destination" (the bech32 checksum, the
 prefix `lnbc`, the amount, and tagged fields that fill the data exactly), so `POST /v1/wallet/destination` and
-`POST /v1/wallet/spark/send` never disagree about one. An invoice has at most one send that is open or whose outcome is not known yet. A send runs `requested` → `prepared` (the sync service built the package) → `signed` (the device signed it)
-→ `publishing` → `published`. It ends `refused` when the device declines the package, `expired` when it is not signed
-and published within its lifetime, `failed` when the SDK refuses it, and `unknown` when a publish ended without a
-certain outcome; the sync service then settles it from the wallet's payments and never publishes it a second time.
+`POST /v1/wallet/spark/send` never disagree about one. An invoice has at most one send that is open or whose outcome
+is not known yet. A send runs `requested` → `prepared` (the sync service built the package) → `signed` (the device
+signed it) → `publishing` → `published`. It ends `refused` when the device declines the package, `expired` when it is
+not signed and published within its lifetime, `failed` when the SDK refuses it, and `unknown` when a publish ended
+without a certain outcome; the sync service then settles it from the wallet's payments and never publishes it a second
+time. A send the device has not signed can be renewed (`POST send/:id/renew`): it goes back to `requested` and gets a
+new package. The details of the send routes are in "Spark sends" below.
 
 **Guard order:** the spark family first (403 `WalletFamilyDisabled` while it is off, before the token check and any
 lookup), then the session (401 without a valid session), then body and parameter validation (400), then the route.
@@ -346,29 +351,177 @@ lookup), then the session (401 without a valid session), then body and parameter
 | `GET /v1/wallet/spark/payments`                   | the payment history, `offset` 0–10000, `limit` 1–100                                                     |
 | `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                           |
 | `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                       |
-| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice)                                            |
+| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice), amount in sats or fiat, with a request id |
 | `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs                                   |
 | `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package                                           |
 | `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only                                       |
+| `POST /v1/wallet/spark/send/:id/renew`            | sends a prepared send the device has not signed back to be prepared again                                |
 
 Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, and validation errors:
 
-| Code                          | Status | When                                                                                    |
-| ----------------------------- | ------ | --------------------------------------------------------------------------------------- |
-| `SparkAddressMissing`         | 409    | the account has no stored Spark address, so no session can be started                   |
-| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                          |
-| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                   |
-| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails  |
-| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                   |
-| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                  |
-| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                            |
-| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step |
-| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                    |
-| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                |
-| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                      |
-| `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice         |
-| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                 |
-| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet                  |
+| Code                          | Status | When                                                                                        |
+| ----------------------------- | ------ | ------------------------------------------------------------------------------------------- |
+| `SparkAddressMissing`         | 409    | the account has no stored Spark address, so no session can be started                       |
+| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                              |
+| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                       |
+| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails      |
+| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                       |
+| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                      |
+| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                                |
+| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step     |
+| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                        |
+| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                    |
+| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                          |
+| `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice             |
+| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                     |
+| `SparkAmountConflict`         | 400    | a send with `amountSats` and `amountFiat` at once                                           |
+| `SparkAmountInvalid`          | 400    | `amountFiat` is malformed, or is worth more than all bitcoin at the current price           |
+| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet; `sendId` names it   |
+| `SparkInvoiceExpired`         | 410    | the invoice of a new send, or of a send to renew, has expired                               |
+| `SparkRequestIdConflict`      | 409    | `clientRequestId` belongs to a send of the account with another destination or amount       |
+| `PricesNotSynced`             | 503    | `amountFiat` without a price of the last 60 seconds for its currency (the code of "Prices") |
+
+### Spark sends
+
+`POST /v1/wallet/spark/send` takes:
+
+```json
+{
+  "destination": "lnbc1...",
+  "amountFiat": { "amount": "10.50", "currency": "chf" },
+  "clientRequestId": "0b9d0b1c-6c1f-4d6e-9d1e-0c5c7b6a5f01"
+}
+```
+
+| Field             | Type    | Required | Meaning                                                                                                                                                                                                                                                                                 |
+| ----------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `destination`     | string  | yes      | 1 to 2048 characters, at least one that is no white space: a mainnet Spark address or BOLT11 invoice, as `normalized` of `POST /v1/wallet/destination` answers it (a `lightning:` prefix, surrounding white space, and an invoice in upper case are taken as well)                      |
+| `amountSats`      | integer | no       | 1 to 2,100,000,000,000,000                                                                                                                                                                                                                                                              |
+| `amountFiat`      | object  | no       | `{ "amount": string, "currency": string }` instead of `amountSats`: `amount` a decimal string with at most nine digits before the point and at most two after it, without a sign or a leading zero, above zero (`"10.50"`, `"10.5"`, `"10"`); `currency` exactly `chf`, `eur`, or `usd` |
+| `clientRequestId` | string  | no       | a UUID the device makes once per payment intent                                                                                                                                                                                                                                         |
+
+A Spark address needs an amount, `amountSats` or `amountFiat` (400 `SparkAmountRequired` without one); for an invoice
+both are optional. Both at once answer 400 `SparkAmountConflict`. The JSON type check (400 `BadRequest`) covers
+`destination`, `amountSats`, `clientRequestId` (a UUID), and that `amountFiat` is a JSON object; what `amountFiat`
+holds is checked by the service (400 `SparkAmountInvalid`). The checks run in this order: both amounts, the shape of
+`amountFiat`, the destination, the amount a Spark address needs, the request id, the expiry of the invoice, the price.
+
+**Amount in fiat.** The service converts `amountFiat` to sats itself, once, with the current price of one bitcoin in
+that currency from `price_quote`, and rounds up to the next sat, so the send never falls short of the amount entered
+(`"10.50"` at a price of 72514.31 is 14480 sats). The conversion is exact: the amount is counted in cents, the price is
+taken as the decimal number it is stored as, and no step uses floating-point arithmetic. A price that is missing, or
+whose last sync is more than 60 seconds ago (what `GET /v1/wallet/prices` calls `stale`), answers 503
+`PricesNotSynced`: a send is never converted with a stale price. The send stores the sats (`amountSats`), the fiat
+amount, and the price used; they never change afterwards, also not when the send is renewed.
+
+**Request id.** `clientRequestId` makes the request safe to send again, for example after its answer was lost. The
+first request with an id stores the send. Every later request of the same account with that id and the same
+`destination` and amount answers that same send as it is now, in whatever state, with 201, and stores nothing; it is
+then checked neither against the clock (an invoice that has expired since) nor against the price nor against the open
+cap. The same amount means the same `amountSats` (or none in both), or the same `amountFiat` (`"10.5"` equals
+`"10.50"`, the currency must match; the sats were fixed by the first request). The same id with another destination or
+amount answers 409 `SparkRequestIdConflict`. Ids are compared in lower case and are unique per account, for good: an
+id is never free again. Two requests with one id at the same time store one send. A send without an id is never taken
+for another one.
+
+**An invoice that has expired** (its timestamp plus its expiry, section "Destination") answers 410
+`SparkInvoiceExpired` and stores nothing.
+
+**A second send to the same invoice.** While the account has a send to an invoice that is `requested`, `prepared`,
+`signed`, `publishing`, or `unknown`, another `POST /v1/wallet/spark/send` to that invoice (without the request id of
+that send) answers 409 `SparkInvoiceSendOpen`, and the error body names that send as `sendId`. This holds also while
+the package of that send has run out by time and the sync service has not set it `expired` yet: the invoice is not
+free, but the user is not stuck. The client reads the send (`GET send/:sendId`) and renews it
+(`POST send/:sendId/renew`), which gives it a new package. Once the sync service has set the send `expired`, it no
+longer holds the invoice: a new `POST` to the invoice stores a new send (201), and the expired one can still be renewed
+as long as no other send holds the invoice.
+
+**Answer.** `POST send`, `GET send/:id`, `POST send/:id/signature`, `POST send/:id/refusal`, and
+`POST send/:id/renew` answer the send (201 for the four `POST` routes, 200 for `GET`):
+
+```json
+{
+  "id": "5d3c6f0e-8f2b-4a7e-9c55-2c1d7e0a9b11",
+  "destination": "lnbc1...",
+  "kind": "bolt11",
+  "invoiceExpiresAt": "2026-12-11T13:00:00.000Z",
+  "amountSats": 14480,
+  "amountFiat": { "amount": "10.50", "currency": "chf" },
+  "rate": { "currency": "chf", "price": 72514.31, "time": "2026-12-11T11:59:50.000Z" },
+  "clientRequestId": "0b9d0b1c-6c1f-4d6e-9d1e-0c5c7b6a5f01",
+  "status": "prepared",
+  "package": {},
+  "amountSat": 14480,
+  "feeSat": 3,
+  "target": {},
+  "paymentId": null,
+  "errorCode": null,
+  "createdAt": "2026-12-11T12:00:00.000Z",
+  "preparedAt": "2026-12-11T12:00:02.000Z",
+  "signedAt": null,
+  "publishedAt": null,
+  "expiresAt": "2026-12-11T12:02:02.000Z",
+  "updatedAt": "2026-12-11T12:00:02.000Z"
+}
+```
+
+Every field is always present; one without a value is `null`.
+
+| Field              | Type            | Meaning                                                                                                                                                                                                                            |
+| ------------------ | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`               | string (UUID)   | the send                                                                                                                                                                                                                           |
+| `destination`      | string          | the destination as stored: the invoice in lower case, or the Spark address                                                                                                                                                         |
+| `kind`             | string          | `bolt11` or `sparkAddress`                                                                                                                                                                                                         |
+| `invoiceExpiresAt` | string or null  | for `bolt11`: when the invoice expires, ISO 8601; `null` for `sparkAddress`                                                                                                                                                        |
+| `amountSats`       | integer or null | the amount requested, in sats: the request's `amountSats`, or the conversion of `amountFiat`; `null` for an invoice sent without an amount                                                                                         |
+| `amountFiat`       | object or null  | `{ "amount": string, "currency": string }` as stored (`amount` always with two decimal places); `null` when the amount was not entered in fiat                                                                                     |
+| `rate`             | object or null  | the price `amountFiat` was converted with: `{ "currency": string, "price": number, "time": string }`, `price` the price of one bitcoin in `currency`, `time` the source time of that quote (ISO 8601); `null` without `amountFiat` |
+| `clientRequestId`  | string or null  | the request id, in lower case                                                                                                                                                                                                      |
+| `status`           | string          | `requested`, `prepared`, `signed`, `publishing`, `published`, `unknown`, `failed`, `refused`, or `expired`                                                                                                                         |
+| `package`          | any or null     | once prepared: the unsigned package the device checks and signs                                                                                                                                                                    |
+| `amountSat`        | integer or null | once prepared: the amount of the package, in sats                                                                                                                                                                                  |
+| `feeSat`           | integer or null | once prepared: the fee of the package, in sats                                                                                                                                                                                     |
+| `target`           | any or null     | once prepared: the target of the package                                                                                                                                                                                           |
+| `paymentId`        | string or null  | the id under which the payment is listed once it is sent                                                                                                                                                                           |
+| `errorCode`        | string or null  | a short code for a send that failed, was refused, or whose outcome is not known                                                                                                                                                    |
+| `createdAt`        | string          | ISO 8601                                                                                                                                                                                                                           |
+| `preparedAt`       | string or null  | when the current package was prepared                                                                                                                                                                                              |
+| `signedAt`         | string or null  | when the device signed                                                                                                                                                                                                             |
+| `publishedAt`      | string or null  | when the package was published                                                                                                                                                                                                     |
+| `expiresAt`        | string or null  | when the current package expires: it must be signed and published before                                                                                                                                                           |
+| `updatedAt`        | string          | ISO 8601                                                                                                                                                                                                                           |
+
+To show fiat next to the sats and the fee, the client multiplies with `rate.price` when the send has a `rate`, and
+with the price of `GET /v1/wallet/prices` otherwise.
+
+`POST /v1/wallet/spark/send/:id/renew` takes no body (one that is sent is ignored). It is for a prepared send the
+device has not signed: the package ran out before the user confirmed, or the user wants a current one.
+
+| The send is                                                            | Answer                                                 |
+| ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| `prepared`, not signed (its package valid or run out by time)          | 201, the send: `requested` again                       |
+| `expired`, never signed (the sync service set it so)                   | 201, the send: `requested` again                       |
+| `requested` (renewed before, or not prepared yet)                      | 201, the send as it is; nothing changes                |
+| `signed`, `publishing`, `published`, `unknown`, `failed`, or `refused` | 409 `SparkRequestClosed`                               |
+| `expired` after the device signed it                                   | 409 `SparkRequestClosed`                               |
+| to an invoice that has itself expired                                  | 410 `SparkInvoiceExpired`                              |
+| `expired`, and another send holds its invoice by now                   | 409 `SparkInvoiceSendOpen`, with that send as `sendId` |
+| `expired`, and the account has 10 open sends                           | 429 `SparkTooManyOpenRequests`                         |
+| not a send of the account                                              | 404 `SparkRequestNotFound`                             |
+
+A renewed send keeps its `id`, `destination`, `amountSats`, `amountFiat`, `rate`, `clientRequestId`, and `createdAt`.
+Its `package`, `amountSat`, `feeSat`, `target`, `paymentId`, `errorCode`, `preparedAt`, and `expiresAt` are `null`
+again until the sync service has prepared a new package, and the time the sync service waits for a device session
+(`SPARK_REQUEST_TIMEOUT_SECONDS`) starts again. The database carries the renewal out itself (a trigger of migration
+`1799140000000-SparkSendRenew`): only a send that is `prepared` or `expired` and has no signature can go back to
+`requested`, for the endpoints and the sync service alike, and its old package is cleared in the same step. A send
+with a signature is therefore never prepared again, and nothing is published twice: the sync service publishes only a
+`signed` send, once (docs/sync-service.md, "Publishing once"). The endpoints need no new right for it: they may still
+write only `status`, `signature`, `signed_at`, `error_code`, and `updated_at` of a send, and may newly insert
+`client_request_id` and the four fiat columns.
+
+`POST send/:id/signature` answers 410 `SparkRequestExpired` for a package that has run out by time and 409
+`SparkRequestClosed` for a send that is not `prepared`; after a 410 the client renews the send.
 
 ## Destination
 

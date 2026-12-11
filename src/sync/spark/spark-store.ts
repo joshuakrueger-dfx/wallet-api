@@ -167,7 +167,9 @@ export class SparkSyncStore {
 
   /**
    * Sends of the given (open) wallets to prepare (`requested`) and to publish (`signed`, unexpired), a fair share per
-   * account (`fairWindow`).
+   * account (`fairWindow`). A send the device renewed is `requested` again, without a package and without a signature
+   * (the database allows a renewal only before a signature, migration 1799140000000-SparkSendRenew): it is prepared
+   * anew like a new one, and published only after the device signed the new package.
    */
   async openSends(accountIds: string[]): Promise<SendRequest[]> {
     const rows = await this.db.query<any>(
@@ -313,7 +315,8 @@ export class SparkSyncStore {
    * Closes what can no longer go on: prepared or signed packages past their lifetime (`expired`; a signed one was not
    * claimed for its publish in time), and receive and send requests that no open wallet took up within
    * `requestTimeoutMs` (`failed`, `no-session`), also while their session is live and the wallet waits for an instance
-   * (`maxOpenWallets`).
+   * (`maxOpenWallets`). A send counts from when it last became `requested` (`requested_at`): its insert, or its renewal
+   * by the device (migration 1799140000000-SparkSendRenew), so a renewed send gets the whole timeout again.
    */
   async expireRequests(requestTimeoutMs: number): Promise<void> {
     await this.db.query(
@@ -322,7 +325,7 @@ export class SparkSyncStore {
     );
     await this.db.query(
       `UPDATE "spark_send_request" SET "status" = 'failed', "error_code" = 'no-session', "updated_at" = now()
-       WHERE "status" = 'requested' AND "created_at" < now() - make_interval(secs => $1)`,
+       WHERE "status" = 'requested' AND "requested_at" < now() - make_interval(secs => $1)`,
       [requestTimeoutMs / 1000],
     );
     await this.db.query(
