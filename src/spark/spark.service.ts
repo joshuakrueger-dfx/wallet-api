@@ -40,6 +40,12 @@ export const SPARK_LIMITS = {
   /** A session not seen for this long is not live; the sync service closes its SDK instance. */
   sessionLiveSeconds: SPARK_SESSION_LIVE_SECONDS,
   defaultPaymentsLimit: 20,
+  /** Sends that are not final answered by the send list: the open cap and room for sends with an unknown outcome. */
+  maxListedUnfinishedSends: 50,
+  /** Final sends answered by the send list: those that ended last. */
+  maxListedFinalSends: 20,
+  /** A final send stays in the send list for this long after it became final. */
+  listedFinalSeconds: 24 * 60 * 60,
 } as const;
 
 export type SparkSessionView = { live: boolean; startedAt: string; lastSeenAt: string };
@@ -368,6 +374,20 @@ export class SparkService {
         priceTime: quote.sourceTime,
       },
     };
+  }
+
+  /**
+   * The sends of the account that are not final, and, unless `unfinishedOnly`, those that became final in the last 24
+   * hours, newest first, each as `GET send/:id` answers it. The device keeps no list of its own: after a restart it
+   * finds the payments it started here, by `clientRequestId`.
+   */
+  async sends(accountId: string, unfinishedOnly = false) {
+    const rows = await this.store.listSends(accountId, unfinishedOnly, {
+      unfinished: SPARK_LIMITS.maxListedUnfinishedSends,
+      final: SPARK_LIMITS.maxListedFinalSends,
+      finalSeconds: SPARK_LIMITS.listedFinalSeconds,
+    });
+    return { sends: rows.map(sendView) };
   }
 
   async send(accountId: string, id: string) {

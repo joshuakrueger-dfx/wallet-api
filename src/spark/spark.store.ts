@@ -135,6 +135,8 @@ const SEND_COLUMNS = `"id", "destination", "amount_sats", "client_request_id", "
   "payment_id", "error_code", "created_at", "prepared_at", "signed_at", "published_at", "expires_at", "updated_at"`;
 /** The sends that count against the open cap of an account. */
 const OPEN_SEND_STATUSES = `('requested', 'prepared', 'signed', 'publishing')`;
+/** The sends that are not final: the open ones, and those whose publish has no certain outcome yet. */
+const UNFINISHED_SEND_STATUSES = `('requested', 'prepared', 'signed', 'publishing', 'unknown')`;
 
 function toSignRequest(row: any): SignRequestRow {
   return {
@@ -591,6 +593,34 @@ export class SparkStore {
       ),
     );
     return rows.length > 0;
+  }
+
+  /**
+   * The sends of the account a device has to know about, newest first: those that are not final (`requested`,
+   * `prepared`, `signed`, `publishing`, `unknown`), at most `limits.unfinished` of them, and, unless `unfinishedOnly`,
+   * those that became final within the last `limits.finalSeconds`, at most `limits.final` of them (the ones that ended
+   * last). A final send no longer changes, so `updated_at` is when it became final.
+   */
+  async listSends(
+    accountId: string,
+    unfinishedOnly: boolean,
+    limits: { unfinished: number; final: number; finalSeconds: number },
+  ): Promise<SendRow[]> {
+    const rows = await this.db.query(
+      `SELECT ${SEND_COLUMNS} FROM (
+         (SELECT * FROM "spark_send_request"
+          WHERE "wallet_account_id" = $1 AND "status" IN ${UNFINISHED_SEND_STATUSES}
+          ORDER BY "created_at" DESC, "id" LIMIT $2)
+         UNION ALL
+         (SELECT * FROM "spark_send_request"
+          WHERE "wallet_account_id" = $1 AND "status" NOT IN ${UNFINISHED_SEND_STATUSES}
+            AND NOT $5::boolean AND "updated_at" > now() - make_interval(secs => $4)
+          ORDER BY "updated_at" DESC, "id" LIMIT $3)
+       ) AS listed
+       ORDER BY "created_at" DESC, "id"`,
+      [accountId, limits.unfinished, limits.final, limits.finalSeconds, unfinishedOnly],
+    );
+    return rows.map(toSend);
   }
 
   async send(accountId: string, id: string): Promise<SendRow | undefined> {

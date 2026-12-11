@@ -578,6 +578,14 @@ function cases(context: Context): Case[] {
       json: () => context.sparkFiatSendBody(),
     },
     {
+      route: 'GET /v1/wallet/spark/sends',
+      label: 'Spark send list',
+      status: 200,
+      method: 'GET',
+      path: '/v1/wallet/spark/sends',
+      session: true,
+    },
+    {
       route: 'POST /v1/wallet/spark/send/:id/renew',
       label: 'Spark send renewal',
       status: 201,

@@ -986,6 +986,77 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
         expect(await store.renewSend(account, address.id, 10)).toBe(true);
       });
 
+      it('lists the sends that are not final and those that ended within the window, newest first, bounded', async () => {
+        const limits = { unfinished: 50, final: 20, finalSeconds: 86_400 };
+        const insert = async (status: string, created: string, updated: string, request: string | null = null) =>
+          (
+            await owner.query(
+              `INSERT INTO spark_send_request (wallet_account_id, destination, amount_sats, status, client_request_id,
+                 created_at, updated_at)
+               VALUES ($1, 'spark1x', 5, $2, $3, now() - $4::interval, now() - $5::interval) RETURNING id`,
+              [account, status, request, created, updated],
+            )
+          )[0].id as string;
+        expect(await store.listSends(account, false, limits)).toEqual([]);
+        const requested = await insert('requested', '1 minute', '1 minute', REQUEST);
+        const prepared = await insert('prepared', '2 minutes', '2 minutes');
+        const signed = await insert('signed', '3 minutes', '3 minutes');
+        const publishing = await insert('publishing', '4 minutes', '4 minutes');
+        // Not final however old: its outcome is still open.
+        const unknown = await insert('unknown', '3 days', '2 days');
+        // Final: listed while they ended within the window, by when they ended, not by when they were made.
+        const published = await insert('published', '2 days', '5 minutes');
+        const failed = await insert('failed', '6 minutes', '6 minutes');
+        const refused = await insert('refused', '7 minutes', '7 minutes');
+        const expired = await insert('expired', '8 minutes', '8 minutes');
+        const longAgo = await insert('published', '2 days', '25 hours');
+        await insert('requested', '1 minute', '1 minute').then((id) =>
+          owner.query(`UPDATE spark_send_request SET wallet_account_id = $1 WHERE id = $2`, [OTHER, id]),
+        );
+
+        const all = await store.listSends(account, false, limits);
+        expect(all.map((send) => send.id)).toEqual([
+          requested,
+          prepared,
+          signed,
+          publishing,
+          failed,
+          refused,
+          expired,
+          published,
+          unknown,
+        ]);
+        expect(all[0]).toMatchObject({ id: requested, status: 'requested', clientRequestId: REQUEST, amountSats: 5 });
+        expect(all.map((send) => send.id)).not.toContain(longAgo);
+        // Each row is the one the single read answers.
+        expect(all[7]).toEqual(await store.send(account, published));
+
+        expect((await store.listSends(account, true, limits)).map((send) => send.id)).toEqual([
+          requested,
+          prepared,
+          signed,
+          publishing,
+          unknown,
+        ]);
+        // The window and both bounds: the final sends that ended last, the newest of those that are not final.
+        expect(
+          (await store.listSends(account, false, { ...limits, finalSeconds: 390 })).map((send) => send.id),
+        ).toEqual([requested, prepared, signed, publishing, failed, published, unknown]);
+        expect((await store.listSends(account, false, { ...limits, final: 2 })).map((send) => send.id)).toEqual([
+          requested,
+          prepared,
+          signed,
+          publishing,
+          failed,
+          published,
+          unknown,
+        ]);
+        expect(
+          (await store.listSends(account, false, { ...limits, unfinished: 2, final: 0 })).map((send) => send.id),
+        ).toEqual([requested, prepared]);
+        expect(await store.listSends(OTHER, true, { ...limits, unfinished: 0 })).toEqual([]);
+      });
+
       it('never renews a send the device signed or that has ended: it is published at most once', async () => {
         const closed: [string, string][] = [
           ['signed', `status = 'signed', signature = '{}', signed_at = now()`],

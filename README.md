@@ -169,10 +169,10 @@ The routes per family:
   `GET /v1/wallet/esplora/:blockchain/*` needs no session and answers only the paths in "Esplora proxy" below, from the
   database.
 - `spark`: `PUT /v1/wallet/addresses` with chain `spark`, `GET /v1/wallet/lnurl`,
-  `GET /v1/wallet/lightning-address/:address`, and the fourteen `/v1/wallet/spark/*` routes of "Spark" below
+  `GET /v1/wallet/lightning-address/:address`, and the fifteen `/v1/wallet/spark/*` routes of "Spark" below
   (`PUT` and `DELETE session`, `GET state`, `GET sign-requests`, `POST sign-requests/:id/answer`,
   `POST sign-requests/:id/refusal`, `GET payments`, `POST receive`, `GET receive/:id`, `POST send`, `GET send/:id`,
-  `POST send/:id/signature`, `POST send/:id/refusal`, `POST send/:id/renew`). Lightning is paid only through Spark in
+  `POST send/:id/signature`, `POST send/:id/refusal`, `POST send/:id/renew`, `GET sends`). Lightning is paid only through Spark in
   this wallet.
 - `evm`: `GET /v1/wallet/ens/address`, `GET /v1/wallet/ens/name`, and `PUT /v1/wallet/addresses` with chain
   `ethereum`. The EVM JSON-RPC passthrough `POST /v1/wallet/evm/:chainId/rpc` is removed (step 8 of the sync
@@ -356,6 +356,7 @@ lookup), then the session (401 without a valid session), then body and parameter
 | `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package                                           |
 | `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only                                       |
 | `POST /v1/wallet/spark/send/:id/renew`            | sends a prepared send the device has not signed back to be prepared again                                |
+| `GET /v1/wallet/spark/sends`                      | the sends that are not final, and those that became final in the last 24 hours                           |
 
 Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, and validation errors:
 
@@ -519,6 +520,30 @@ with a signature is therefore never prepared again, and nothing is published twi
 `signed` send, once (docs/sync-service.md, "Publishing once"). The endpoints need no new right for it: they may still
 write only `status`, `signature`, `signed_at`, `error_code`, and `updated_at` of a send, and may newly insert
 `client_request_id` and the four fiat columns.
+
+`GET /v1/wallet/spark/sends` lists the sends of the account, from the database only, so the device needs no storage
+of its own for an unfinished payment (owner decision of 2026-12-11: that logic belongs in this service). After a
+restart, or on another device of the account, the client reads the list and goes on with each send by its `status`; it
+finds the payment intents it started by `clientRequestId`. Guards as every Spark route (family, then session).
+
+- Query `open` (optional): exactly `true` or `false`; anything else answers 400 `BadRequest`.
+- Without `open`, or with `open=false`: every send that is not final (`requested`, `prepared`, `signed`, `publishing`,
+  `unknown`), and every send that became final (`published`, `failed`, `refused`, `expired`) within the last 24 hours,
+  so the client can show the end of a payment it started.
+- With `open=true`: only the sends that are not final.
+- Bounds: at most 50 sends that are not final (the newest; an account has at most 10 open sends, the rest is room for
+  sends with an `unknown` outcome) and at most 20 final ones (those that ended last). There is no paging.
+- Order: newest first by `createdAt`.
+
+Response 200, `sends` always present (empty when there is none), each entry exactly the send of `GET send/:id` above,
+`clientRequestId` included:
+
+```json
+{ "sends": [{ "id": "5d3c6f0e-8f2b-4a7e-9c55-2c1d7e0a9b11", "status": "prepared", "clientRequestId": null }] }
+```
+
+(The example shows three of the fields of a send.) The route raises no code of its own. The payment history is
+`GET /v1/wallet/spark/payments`; a `published` send names its payment there as `paymentId`.
 
 `POST send/:id/signature` answers 410 `SparkRequestExpired` for a package that has run out by time and 409
 `SparkRequestClosed` for a send that is not `prepared`; after a 410 the client renews the send.

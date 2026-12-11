@@ -26,6 +26,7 @@ import {
   SignSparkSendDto,
   SparkIdentityChallengeDto,
   SparkPaymentsQueryDto,
+  SparkSendsQueryDto,
   StartSparkSessionDto,
   queryNumber,
 } from './spark.dto';
@@ -122,6 +123,11 @@ export class SparkController {
   @Post('send')
   createSend(@Req() request: AuthenticatedRequest, @Body() dto: CreateSparkSendDto) {
     return this.spark.createSend(request.walletAccountId as string, dto);
+  }
+
+  @Get('sends')
+  sends(@Req() request: AuthenticatedRequest, @Query() query: SparkSendsQueryDto) {
+    return this.spark.sends(request.walletAccountId as string, query.open === 'true');
   }
 
   @Get('send/:id')

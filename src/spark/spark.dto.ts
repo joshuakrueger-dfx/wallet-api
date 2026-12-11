@@ -77,6 +77,13 @@ export class RefuseSignRequestDto {
   code: string;
 }
 
+export class SparkSendsQueryDto {
+  /** `true`: only the sends that are not final; `false` or absent: also those that became final in the last 24 hours. */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  open?: string;
+}
+
 export class SparkPaymentsQueryDto {
   /** 0 to 10000. */
   @IsOptional()
