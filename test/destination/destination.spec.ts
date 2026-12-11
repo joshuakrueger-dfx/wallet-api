@@ -41,6 +41,7 @@ describe('a BOLT11 invoice', () => {
       family: 'spark',
       normalized: INVOICE,
       amountSats: 250_000,
+      amountSource: 'invoice',
       expiresAt: EXPIRES_AT,
     };
     expect(classifyDestination(INVOICE, context())).toEqual(expected);
@@ -56,7 +57,11 @@ describe('a BOLT11 invoice', () => {
       normalized: open,
       expiresAt: EXPIRES_AT,
     });
-    expect(classifyDestination(bolt11Invoice({ hrp: 'lnbc15n' }), context())).toMatchObject({ amountSats: 2 });
+    expect(classifyDestination(bolt11Invoice({ hrp: 'lnbc15n' }), context())).toMatchObject({
+      amountSats: 2,
+      amountSource: 'invoice',
+    });
+    expect(classifyDestination(open, context())).not.toHaveProperty('amountSource');
   });
 
   it('answers 400 DestinationExpired from the second an invoice expires', () => {
@@ -220,6 +225,7 @@ describe('a BIP-21 URI', () => {
     family: 'spark',
     normalized: INVOICE,
     amountSats: 250_000,
+    amountSource: 'invoice',
     expiresAt: EXPIRES_AT,
   };
 
@@ -228,10 +234,12 @@ describe('a BIP-21 URI', () => {
     expect(classifyDestination(` bitcoin:${ADDRESS}?amount=0.0025&label=Shop `, context())).toEqual({
       ...bitcoin,
       amountSats: 250_000,
+      amountSource: 'uri',
     });
     expect(classifyDestination(`BITCOIN:${ADDRESS.toUpperCase()}?AMOUNT=20.3`, context())).toEqual({
       ...bitcoin,
       amountSats: 2_030_000_000,
+      amountSource: 'uri',
     });
     expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0`, context())).toEqual(bitcoin);
   });
@@ -251,14 +259,62 @@ describe('a BIP-21 URI', () => {
     }
   });
 
-  it('answers the invoice with its own amount, never the amount of the URI', () => {
+  it("answers an invoice without an amount with the amount of the URI, marked as the URI's", () => {
     const open = bolt11Invoice({ hrp: 'lnbc' });
-    const answer = classifyDestination(`bitcoin:${ADDRESS}?amount=0.5&lightning=${open}`, context());
-    expect(answer).toEqual({ kind: 'bolt11', family: 'spark', normalized: open, expiresAt: EXPIRES_AT });
+    const answer = { kind: 'bolt11', family: 'spark', normalized: open, expiresAt: EXPIRES_AT };
+    for (const uri of [`bitcoin:${ADDRESS}?amount=0.5&lightning=${open}`, `bitcoin:?amount=0.5&lightning=${open}`]) {
+      expect(classifyDestination(uri, context())).toEqual({ ...answer, amountSats: 50_000_000, amountSource: 'uri' });
+    }
+    // Converted exactly, as for the address.
+    expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.00000001&lightning=${open}`, context())).toMatchObject({
+      amountSats: 1,
+      amountSource: 'uri',
+    });
+    // Without an amount in the URI, or with one of zero, there is none to answer.
+    for (const uri of [`bitcoin:${ADDRESS}?lightning=${open}`, `bitcoin:${ADDRESS}?amount=0&lightning=${open}`]) {
+      expect(classifyDestination(uri, context())).toEqual(answer);
+    }
+  });
+
+  it('keeps the amount of an invoice that has one, and answers a URI amount that differs next to it', () => {
+    // The same amount in both: nothing to add.
+    expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0025&lightning=${INVOICE}`, context())).toEqual(lightning);
+    // Another amount in the URI: Lightning pays the invoice's amount; the URI's is answered, not dropped.
+    for (const uri of [
+      `bitcoin:${ADDRESS}?amount=0.5&lightning=${INVOICE}`,
+      `bitcoin:?amount=0.5&lightning=${INVOICE}`,
+    ]) {
+      expect(classifyDestination(uri, context())).toEqual({ ...lightning, uriAmountSats: 50_000_000 });
+    }
+    // An invoice of 1500 millisatoshi answers 2 sats: a URI amount of 1 sat differs from it, one of 2 does not.
+    const part = bolt11Invoice({ hrp: 'lnbc15n' });
+    expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.00000001&lightning=${part}`, context())).toMatchObject({
+      amountSats: 2,
+      amountSource: 'invoice',
+      uriAmountSats: 1,
+    });
+    expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.00000002&lightning=${part}`, context())).not.toHaveProperty(
+      'uriAmountSats',
+    );
+  });
+
+  it('gives the amount of the URI to a lightning destination without an address beside it', () => {
+    expect(classifyDestination(`bitcoin:?amount=0.001&lightning=${VALID_SPARK_ADDRESS}`, context())).toEqual({
+      kind: 'sparkAddress',
+      family: 'spark',
+      normalized: VALID_SPARK_ADDRESS,
+      amountSats: 100_000,
+      amountSource: 'uri',
+    });
+    expect(classifyDestination(`bitcoin:?amount=0.001&lightning=${ADDRESS}`, context())).toEqual({
+      ...bitcoin,
+      amountSats: 100_000,
+      amountSource: 'uri',
+    });
   });
 
   it('answers the address when the invoice cannot be paid or the spark family is off', () => {
-    const withAmount = { ...bitcoin, amountSats: 250_000 };
+    const withAmount = { ...bitcoin, amountSats: 250_000, amountSource: 'uri' };
     for (const value of [
       EXPIRED_INVOICE,
       TESTNET_INVOICE,

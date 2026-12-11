@@ -417,18 +417,21 @@ Response 200 (the route stores nothing, so it does not answer 201):
   "family": "bitcoin",
   "normalized": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
   "blockchain": "Bitcoin",
-  "amountSats": 100000
+  "amountSats": 100000,
+  "amountSource": "uri"
 }
 ```
 
-| Field        | Type    | Present                        | Meaning                                                                                                                                                                        |
-| ------------ | ------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `kind`       | string  | always                         | `bolt11`, `sparkAddress`, or `bitcoinAddress`                                                                                                                                  |
-| `family`     | string  | always                         | the wallet family that pays it: `spark` for `bolt11` and `sparkAddress`, `bitcoin` else                                                                                        |
-| `normalized` | string  | always                         | the destination as the send routes take it: the invoice in lower case without a prefix, the Spark address, or the Bitcoin address in its canonical form (bech32 in lower case) |
-| `blockchain` | string  | for `bitcoinAddress`           | the blockchain id for `/v1/wallet/bitcoin/:blockchain/prepare`: the request's, or `Bitcoin`                                                                                    |
-| `amountSats` | integer | when the destination names one | for `bolt11` the amount of the invoice, for `bitcoinAddress` the `amount` of a BIP-21 URI                                                                                      |
-| `expiresAt`  | string  | for `bolt11`                   | when the invoice expires, ISO 8601                                                                                                                                             |
+| Field           | Type    | Present                                                                  | Meaning                                                                                                                                                                        |
+| --------------- | ------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `kind`          | string  | always                                                                   | `bolt11`, `sparkAddress`, or `bitcoinAddress`                                                                                                                                  |
+| `family`        | string  | always                                                                   | the wallet family that pays it: `spark` for `bolt11` and `sparkAddress`, `bitcoin` else                                                                                        |
+| `normalized`    | string  | always                                                                   | the destination as the send routes take it: the invoice in lower case without a prefix, the Spark address, or the Bitcoin address in its canonical form (bech32 in lower case) |
+| `blockchain`    | string  | for `bitcoinAddress`                                                     | the blockchain id for `/v1/wallet/bitcoin/:blockchain/prepare`: the request's, or `Bitcoin`                                                                                    |
+| `amountSats`    | integer | when an amount is named                                                  | the amount to pay, in sats: the amount of the invoice, or the `amount` of a BIP-21 URI                                                                                         |
+| `amountSource`  | string  | with `amountSats`                                                        | `invoice`: the amount the BOLT11 invoice carries; `uri`: the `amount` of a BIP-21 URI                                                                                          |
+| `uriAmountSats` | integer | for `bolt11` from a BIP-21 URI whose `amount` differs from the invoice's | the `amount` of the URI, in sats; `amountSats` is the invoice's                                                                                                                |
+| `expiresAt`     | string  | for `bolt11`                                                             | when the invoice expires, ISO 8601                                                                                                                                             |
 
 What the input can be:
 
@@ -448,10 +451,25 @@ What the input can be:
 - **A BIP-21 URI**, `bitcoin:<address>?amount=<BTC>&lightning=<invoice>`; the scheme and the parameter names in any
   letter case, values percent-decoded, unknown parameters ignored. When it carries a `lightning` invoice that a send
   can still pay (a mainnet BOLT11 invoice that has not expired) and the spark family is on, the answer is that invoice
-  (Lightning first), with the invoice's own amount and never the `amount` of the URI; the address is then not looked
-  at. Otherwise the answer is the address, with `amount` converted to sats digit by digit (no floating point): up to
+  (Lightning first); the address is then not looked at. Otherwise the answer is the address, with `amount` converted to sats digit by digit (no floating point): up to
   eight decimal places, further ones only zeros, at most 21 million BTC; an `amount` of zero counts as none. A URI
   without an address (`bitcoin:?lightning=...`) answers what its `lightning` value is by the rules of this list.
+
+**The amount of a BIP-21 URI with a Lightning answer** (owner decision of 2026-12-11). `amountSource` says where
+`amountSats` comes from, so nothing has to be guessed:
+
+- The invoice carries an amount: `amountSats` is the invoice's amount and `amountSource` is `invoice`. That amount is
+  what Lightning pays; the client sends the Spark send without an amount. When the URI names another `amount`, the
+  answer also carries it as `uriAmountSats` (the invoice's amount stays `amountSats`), so the client can show that the
+  two differ; the URI's amount is never paid and never silently dropped. The two are compared in sats, the invoice's
+  rounded up as above; equal amounts answer no `uriAmountSats`.
+- The invoice carries no amount and the URI names one: `amountSats` is the URI's `amount`, converted exactly as for
+  the address, and `amountSource` is `uri`. The client shows it for confirmation and sends it with the Spark send as
+  `amountSats`, because the invoice itself fixes none.
+- Neither names an amount: no `amountSats` and no `amountSource`; the user enters one.
+
+For a `bitcoinAddress` answer `amountSource` is always `uri`. A URI without an address whose `lightning` value is a
+Spark address or a Bitcoin address takes the URI's `amount` the same way (`amountSource` `uri`).
 
 Errors, besides `WalletFeatureDisabled`, the session codes, `BadRequest`, and `EsploraNotConfigured`. All five are in
 the catalog `src/common/wallet-error-catalog.ts`, so the answer adds `userMessage` and `retryable` (section "Bitcoin
