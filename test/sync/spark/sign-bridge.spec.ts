@@ -6,15 +6,10 @@ import {
   IDENTITY_PROOF_REFUSAL,
   LNURL_MESSAGE_REFUSAL,
   LOGIN_METHOD,
+  MAX_OPEN_CLAIM_PAYLOADS,
   NOT_BYTES_REFUSAL,
   NOT_PATH_REFUSAL,
   NOT_PLAIN_REFUSAL,
-  plainSignerArgs,
-  digestPathRefusal,
-  isChildKeyPath,
-  signerBytes,
-  isIdentityProofMessage,
-  isLnurlServerMessage,
   SESSION_JOB,
   SIGN_MESSAGE_REFUSAL,
   SPARK_SIGNER_METHODS,
@@ -24,8 +19,15 @@ import {
   SignRequestStore,
   SignStoppedError,
   SignTimeoutError,
+  digestPathRefusal,
+  isChildKeyPath,
+  isIdentityProofMessage,
+  isLnurlServerMessage,
+  plainSignerArgs,
   proxySigners,
+  signerBytes,
 } from '../../../src/sync/spark/sign-bridge';
+import { claimSigningPayload } from '../../../src/sync/spark/claim-payload';
 import { decodeSparkValue } from '../../../src/sync/spark/spark-codec';
 import { RecordingDb } from '../support/fakes';
 
@@ -201,7 +203,7 @@ describe('proxy signers', () => {
       }
       return ['a', 1];
     };
-    // signMessage is never forwarded (below).
+    // signMessage is forwarded only as the signing payload of a prepared claim (below).
     for (const method of SPARK_SIGNER_METHODS.filter(
       (name) => name !== 'getPublicKeyForLeaf' && name !== LOGIN_METHOD && name !== 'signMessage',
     )) {
@@ -267,6 +269,116 @@ describe('proxy signers', () => {
 
   // Domain separation: a sign request must never ask the device for wallet-api's identity proof, which would bind the
   // device's identity to another account (docs/spark-spike.md, sections 6.2 and 9).
+  describe('the signature of a claim package', () => {
+    const TRANSFER = '01a26576-a3f9-7f03-8dc2-a1264c16aaad';
+    const claimRequest = (transferId = TRANSFER) => ({ transferId, leaves: [], operatorRecipients: [], threshold: 2 });
+    const PREPARED = {
+      operatorPackages: [1, 2, 3].map((last) => ({
+        operatorIdentifier: { bytes: [...new Array<number>(31).fill(0), last] },
+        encryptedPackage: [last, last],
+      })),
+    };
+    const payloadOf = (transferId = TRANSFER) => claimSigningPayload(claimRequest(transferId), PREPARED) as Buffer;
+
+    /** Proxy signers whose device answers a `prepareClaim` with `prepared` and everything else with a signature. */
+    function claimSetup(prepared: unknown = PREPARED) {
+      const job = { job: 'claim' as const, jobRef: null };
+      const bridge = {
+        call: jest.fn(async (...args: unknown[]) => (args[3] === 'prepareClaim' ? prepared : { bytes: [9] })),
+      };
+      const signers = proxySigners(bridge as unknown as SignBridge, ACCOUNT, IDENTITY, () => job);
+      const call = (method: string, ...args: unknown[]) =>
+        (signers.spark[method] as (...rest: unknown[]) => Promise<unknown>)(...args);
+      const forwarded = () => bridge.call.mock.calls.filter((entry) => entry[3] === 'signMessage');
+      return { bridge, call, forwarded, job };
+    }
+
+    const refusalCode = async (promise: Promise<unknown>) =>
+      promise.then(
+        () => 'forwarded',
+        (error: unknown) => (error as SignRefusedError).code,
+      );
+
+    it('forwards the signing payload of a claim the device prepared, as bytes in either form', async () => {
+      for (const message of [payloadOf(), new Uint8Array(payloadOf()), [...payloadOf()]]) {
+        const { bridge, call, job } = claimSetup();
+        expect(await call('prepareClaim', claimRequest())).toBe(PREPARED);
+        expect(await call('signMessage', message)).toEqual({ bytes: [9] });
+        // The proxy forwards a plain copy: a Buffer travels as a plain Uint8Array.
+        const copy = Array.isArray(message) ? message : new Uint8Array(message);
+        expect(bridge.call).toHaveBeenLastCalledWith(ACCOUNT, job, 'spark', 'signMessage', [copy]);
+      }
+    });
+
+    it('forwards it once: the same message again is refused', async () => {
+      const { call, forwarded } = claimSetup();
+      await call('prepareClaim', claimRequest());
+      await call('signMessage', payloadOf());
+      expect(await refusalCode(call('signMessage', payloadOf()))).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(forwarded()).toHaveLength(1);
+    });
+
+    it('refuses the payload before its claim was prepared, and every other message after it', async () => {
+      const { call, forwarded } = claimSetup();
+      expect(await refusalCode(call('signMessage', payloadOf()))).toBe(SIGN_MESSAGE_REFUSAL);
+      await call('prepareClaim', claimRequest());
+      const changed = Buffer.from(payloadOf());
+      changed[changed.length - 1] ^= 1;
+      for (const message of [changed, payloadOf().subarray(1), payloadOf('01a26576-a3f9-7f03-8dc2-a1264c16aaae')]) {
+        expect(await refusalCode(call('signMessage', message))).toBe(SIGN_MESSAGE_REFUSAL);
+      }
+      expect(forwarded()).toEqual([]);
+      // The refusals did not use the payload up.
+      await call('signMessage', payloadOf());
+      expect(forwarded()).toHaveLength(1);
+    });
+
+    it.each([
+      ['no packages', { operatorPackages: [] }],
+      ['no object', null],
+      [
+        'a package of another shape',
+        { operatorPackages: [{ operatorIdentifier: { bytes: [1] }, encryptedPackage: [1] }] },
+      ],
+    ])('allows no message for an answer with %s', async (_label, prepared) => {
+      const { call, forwarded } = claimSetup(prepared);
+      expect(await call('prepareClaim', claimRequest())).toBe(prepared);
+      expect(await refusalCode(call('signMessage', payloadOf()))).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(forwarded()).toEqual([]);
+    });
+
+    it('allows no message when the device refused the claim', async () => {
+      const { bridge, call, forwarded } = claimSetup();
+      bridge.call.mockRejectedValueOnce(new SignRefusedError('policy'));
+      expect(await refusalCode(call('prepareClaim', claimRequest()))).toBe('policy');
+      expect(await refusalCode(call('signMessage', payloadOf()))).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(forwarded()).toEqual([]);
+    });
+
+    it('keeps the payloads of one wallet apart from another wallet', async () => {
+      const first = claimSetup();
+      const second = claimSetup();
+      await first.call('prepareClaim', claimRequest());
+      expect(await refusalCode(second.call('signMessage', payloadOf()))).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(await refusalCode(first.call('signMessage', payloadOf()))).toBe('forwarded');
+    });
+
+    it(`keeps the newest ${MAX_OPEN_CLAIM_PAYLOADS} open payloads of a wallet`, async () => {
+      const { call } = claimSetup();
+      const ids = Array.from(
+        { length: MAX_OPEN_CLAIM_PAYLOADS + 1 },
+        (_, index) => `01a26576-a3f9-7f03-8dc2-${index.toString(16).padStart(12, '0')}`,
+      );
+      for (const id of ids) {
+        await call('prepareClaim', claimRequest(id));
+      }
+      expect(await refusalCode(call('signMessage', payloadOf(ids[0])))).toBe(SIGN_MESSAGE_REFUSAL);
+      for (const id of ids.slice(1)) {
+        expect(await refusalCode(call('signMessage', payloadOf(id)))).toBe('forwarded');
+      }
+    });
+  });
+
   it("refuses a signMessage that carries the identity proof's title, without a sign request", async () => {
     const { bridge, signers } = setup();
     const signMessage = signers.spark.signMessage as (message: unknown) => Promise<unknown>;
@@ -327,7 +439,7 @@ describe('proxy signers', () => {
 
   // No job of the sync service registers a Lightning address, so no signMessage is expected: the SDK asks for one
   // only for an LNURL server (the metadata read of every syncWallet when a domain is set), and it is built without.
-  it('refuses every signMessage, without a sign request', async () => {
+  it('refuses every signMessage that is no claim signing payload, without a sign request', async () => {
     const { db, signers } = setupWithStore();
     const signMessage = signers.spark.signMessage as (message: unknown) => Promise<unknown>;
     for (const [label, text] of LNURL_MESSAGES) {
