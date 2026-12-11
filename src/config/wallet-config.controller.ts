@@ -47,6 +47,13 @@ class WalletFeaturesDto {
   passwordWallet: boolean;
 
   @ApiProperty({
+    description:
+      'Setting "passkey before every payment" of the account and its check on the payment routes (/v1/wallet/payment-confirmation)',
+    example: false,
+  })
+  paymentConfirmation: boolean;
+
+  @ApiProperty({
     description: 'Pre-computed portfolio value and its history (GET /v1/wallet/portfolio[/history])',
     example: false,
   })

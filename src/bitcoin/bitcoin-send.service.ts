@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { randomInt } from 'node:crypto';
 import { walletError, WalletErrors } from '../common/wallet-error';
 import { WalletFeatures } from '../config/wallet-features';
+import { ConfirmedPayment, PaymentConfirmationService } from '../payment-confirmation/payment-confirmation.service';
 import { Queryable } from '../database/read-snapshot';
 import { BitcoinPreparedInput, BitcoinPreparedOutput } from '../entities/bitcoin-prepared-payment.entity';
 import {
@@ -293,6 +294,9 @@ export class BitcoinSendService {
     @Optional() @Inject(SUBMIT_TIMING) timing?: SubmitTiming,
     // Required by the application (WalletConfigModule provides it); a service built without it has every feature off.
     private readonly features?: WalletFeatures,
+    // Provided by the application (PaymentConfirmationModule); a service built without it asks for no passkey
+    // assertion before a payment, as before the feature `paymentConfirmation`.
+    @Optional() private readonly confirmations?: PaymentConfirmationService,
   ) {
     this.timing = timing ?? DEFAULT_SUBMIT_TIMING;
   }
@@ -494,6 +498,11 @@ export class BitcoinSendService {
    * `BroadcastFailed`. A repeated submit of the same payment answers the status of the queued row. Without a signed
    * transaction ({@link outcome}) it answers the stored outcome of the prepared payment. Another queued payment of the
    * account answers 409 `PaymentUnresolved`.
+   *
+   * While the account's setting "passkey before every payment" is on (README, "Payment confirmation"), a signed
+   * transaction that is not queued yet is queued only with `confirmation`, a fresh passkey assertion for this prepared
+   * payment: 403 `PaymentConfirmationRequired` without it. A repeated submit of a queued payment and a submit without
+   * a signed transaction store no signature and need none.
    */
   async submit(walletAccountId: string, blockchain: string, dto: BitcoinSubmitRequestDto): Promise<SubmitResult> {
     const network = chainNetwork(this.environment, blockchain);
@@ -555,6 +564,9 @@ export class BitcoinSendService {
     // so this submit is either queued before them (then the delete is refused and the cancel answers 409), or it runs
     // after them and judges its prepare by the time it got the lock (`live` reads `clock_timestamp()`): a released
     // prepare expired at their start and stays expired.
+    // The passkey assertion for this payment, while the account asks for one: checked before the locks, used up under
+    // them once nothing else refuses the payment, directly before it is queued.
+    const confirmed = await this.confirmedPayment(walletAccountId, record.id, dto.confirmation);
     const queued = await this.store.underSpendLock(blockchain, walletAccountId, async (spend) => {
       const locked = await spend.lockPrepared(record.id, walletAccountId);
       if (!locked) {
@@ -575,6 +587,7 @@ export class BitcoinSendService {
       if (unresolved && unresolved.prepareId !== locked.id) {
         throw paymentUnresolved(unresolved);
       }
+      await confirmed.use();
       // The signatures of the inputs were verified above: the account presented a transaction validly signed by the key
       // of each input address, so the addresses without owner become its own. Nothing else claims an address. This is
       // not a proof that the account holds the key: a copy of a transaction the key holder signed outside this service
@@ -597,6 +610,18 @@ export class BitcoinSendService {
       });
     });
     return this.answer(blockchain, record, !queued);
+  }
+
+  /**
+   * The passkey assertion a prepared payment of the account needs before its signed transaction is queued (README,
+   * "Payment confirmation"): checked here, used up by `use` of the answer. Nothing is asked for while the feature or
+   * the account's setting is off. Also for the payments of a DFX Ultra account (`UltraService.submit`).
+   */
+  async confirmedPayment(walletAccountId: string, prepareId: string, confirmation: unknown): Promise<ConfirmedPayment> {
+    if (!this.confirmations) {
+      return { use: () => Promise.resolve() };
+    }
+    return this.confirmations.require(walletAccountId, 'bitcoin', prepareId, confirmation);
   }
 
   /**

@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString } from 'class-validator';
+import { IsObject, IsString } from 'class-validator';
 import { IsAbsentOr } from '../common/is-absent-or.decorator';
+import { PasskeyAssertionDto } from '../payment-confirmation/payment-confirmation.dto';
 
 // The decorators check only JSON type and presence (400 `BadRequest`). Format and size are checked by BitcoinService,
 // which answers the documented codes (`PrepareNotFound`, `SubmitPayloadInvalid`, `TransactionInvalid`, ...).
@@ -22,6 +23,17 @@ export class BitcoinSubmitRequestDto {
   @IsAbsentOr()
   @IsString()
   psbt?: string;
+
+  @ApiPropertyOptional({
+    type: PasskeyAssertionDto,
+    description:
+      'The passkey assertion for this prepared payment (`POST /v1/wallet/payment-confirmation/begin`), needed with a ' +
+      'signed transaction while the account\'s setting "passkey before every payment" is on (403 ' +
+      '`PaymentConfirmationRequired` without it); ignored otherwise.',
+  })
+  @IsAbsentOr()
+  @IsObject()
+  confirmation?: unknown;
 }
 
 export type BitcoinOutgoingStatus = 'queued' | 'broadcast' | 'rejected' | 'failed' | 'confirmed';

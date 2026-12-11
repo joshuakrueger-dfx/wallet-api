@@ -24,6 +24,7 @@ import { HealthModule } from './health/health.module';
 import { LnurlModule } from './lnurl/lnurl.module';
 import { OutboundModule } from './outbound/outbound.module';
 import { PasskeyModule } from './passkey/passkey.module';
+import { PaymentConfirmationModule } from './payment-confirmation/payment-confirmation.module';
 import { PortfolioModule } from './portfolio/portfolio.module';
 import { PricesModule } from './prices/prices.module';
 import { ProxyModule } from './proxy/proxy.module';
@@ -77,6 +78,7 @@ import { WalletsModule } from './wallets/wallets.module';
     BusinessReceiptModule,
     PortfolioModule,
     WalletsModule,
+    PaymentConfirmationModule,
   ],
 })
 export class AppModule {}

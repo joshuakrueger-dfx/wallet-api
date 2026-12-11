@@ -21,6 +21,11 @@ import { ENVIRONMENT_CONFIGS } from './environments';
 //   password (`GET` and `POST /v1/wallet/seed`, `POST /v1/wallet/seed/password[/begin]`, `seedProtection` of
 //   `POST /v1/wallet/register/finish`, and `passphrase` key slots of imported seeds and private-key wallets; README.md,
 //   "Password wallet" and "Wallets").
+// - `paymentConfirmation`: the account's setting "passkey before every payment" and its routes
+//   (`/v1/wallet/payment-confirmation`), and, while the setting of an account is on, the passkey assertion that
+//   `POST /v1/wallet/bitcoin/:blockchain/submit`, `POST /v1/wallet/ultra/:blockchain/submit` and
+//   `POST /v1/wallet/spark/send/:id/signature` require for a payment (README.md, "Payment confirmation"); while off,
+//   those three routes ignore the setting.
 // - `portfolioHistory`: `GET /v1/wallet/portfolio` and `GET /v1/wallet/portfolio/history`, the pre-computed total value
 //   of the account and its history, and the sync job that computes them (README.md, "Portfolio").
 // - `ultra`: the DFX Ultra 2-of-3 multisig account, the routes `/v1/wallet/ultra/:blockchain/*` (README.md, "DFX
@@ -39,6 +44,7 @@ export const WALLET_FEATURES = [
   'fiatBalances',
   'hardwareWallets',
   'passwordWallet',
+  'paymentConfirmation',
   'portfolioHistory',
   'ultra',
   'walletManagement',

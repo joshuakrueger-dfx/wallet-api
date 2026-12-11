@@ -123,6 +123,7 @@ Wallet API decides which chain families the passkey wallet offers. The app shows
     "fiatBalances": false,
     "hardwareWallets": false,
     "passwordWallet": false,
+    "paymentConfirmation": false,
     "portfolioHistory": false,
     "ultra": false,
     "walletManagement": false
@@ -201,12 +202,12 @@ feature is on in `dev` and off in `stg` and `prd` until it is released; `loc` fo
 or value of a route that stays on refuses it while off as named below, with the same answer or, for a `passphrase` slot,
 with 400 `SlotKindNotSupported`.
 
-| Environment (`ENVIRONMENT`) | `assetList` | `businessReceipts` | `chainReceipts` | `dfxHistory` | `fiatBalances` | `hardwareWallets` | `passwordWallet` | `portfolioHistory` | `ultra` | `walletManagement` |
-| --------------------------- | ----------- | ------------------ | --------------- | ------------ | -------------- | ----------------- | ---------------- | ------------------ | ------- | ------------------ |
-| `prd`                       | `false`     | `false`            | `false`         | `false`      | `false`        | `false`           | `false`          | `false`            | `false` | `false`            |
-| `stg`                       | `false`     | `false`            | `false`         | `false`      | `false`        | `false`           | `false`          | `false`            | `false` | `false`            |
-| `dev`                       | `true`      | `true`             | `true`          | `true`       | `true`         | `true`            | `true`           | `true`             | `true`  | `true`             |
-| `loc`                       | `false`     | `false`            | `false`         | `false`      | `false`        | `false`           | `false`          | `false`            | `false` | `false`            |
+| Environment (`ENVIRONMENT`) | `assetList` | `businessReceipts` | `chainReceipts` | `dfxHistory` | `fiatBalances` | `hardwareWallets` | `passwordWallet` | `paymentConfirmation` | `portfolioHistory` | `ultra` | `walletManagement` |
+| --------------------------- | ----------- | ------------------ | --------------- | ------------ | -------------- | ----------------- | ---------------- | --------------------- | ------------------ | ------- | ------------------ |
+| `prd`                       | `false`     | `false`            | `false`         | `false`      | `false`        | `false`           | `false`          | `false`               | `false`            | `false` | `false`            |
+| `stg`                       | `false`     | `false`            | `false`         | `false`      | `false`        | `false`           | `false`          | `false`               | `false`            | `false` | `false`            |
+| `dev`                       | `true`      | `true`             | `true`          | `true`       | `true`         | `true`            | `true`           | `true`                | `true`             | `true`  | `true`             |
+| `loc`                       | `false`     | `false`            | `false`         | `false`      | `false`        | `false`           | `false`          | `false`               | `false`            | `false` | `false`            |
 
 - `assetList`: `GET /v1/wallet/assets` (section "Assets").
 - `businessReceipts`: `GET /v1/wallet/history/:id/receipt` and `GET /v1/wallet/history/export/cointracking`, the PDF
@@ -240,6 +241,11 @@ with 400 `SlotKindNotSupported`.
   against the budget; on the two wallet routes it answers the same after their checks of section "Wallets" and their
   budget (429 `WalletsRateLimited`). On the imported-seed slot route the JSON type check no longer asks such a slot for
   a `credentialId`; before the feature, one without it answered 400 `BadRequest` there, before the budget.
+- `paymentConfirmation`: the setting "passkey before every payment" of the account (section "Payment confirmation"):
+  the four routes of `/v1/wallet/payment-confirmation`, and the field `confirmation` of
+  `POST /v1/wallet/bitcoin/:blockchain/submit`, `POST /v1/wallet/ultra/:blockchain/submit`, and
+  `POST /v1/wallet/spark/send/:id/signature`. While it is off, those three routes ignore the field and the stored
+  setting of the account and answer as before the feature.
 - `portfolioHistory`: `GET /v1/wallet/portfolio` and `GET /v1/wallet/portfolio/history` (section "Portfolio"), and
   the portfolio job of the sync service, which does not run while the switch is off.
 - `ultra`: the five `/v1/wallet/ultra/:blockchain/*` routes (section "DFX Ultra").
@@ -327,41 +333,42 @@ certain outcome; the sync service then settles it from the wallet's payments and
 **Guard order:** the spark family first (403 `WalletFamilyDisabled` while it is off, before the token check and any
 lookup), then the session (401 without a valid session), then body and parameter validation (400), then the route.
 
-| Route                                             | Does                                                                                                     |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `POST /v1/wallet/spark/identity-challenge`        | a challenge for `identityPublicKey` and `purpose` (`address` or `session`), valid 120 s, single use      |
-| `PUT /v1/wallet/spark/session`                    | starts the device session for the identity of the account's Spark address, with `challenge`, `signature` |
-| `DELETE /v1/wallet/spark/session`                 | ends the session (204)                                                                                   |
-| `GET /v1/wallet/spark/state`                      | session (live or not), wallet status, balance, sync time                                                 |
-| `GET /v1/wallet/spark/sign-requests`              | the pending sign requests; `waitSeconds` 0–25 waits on the database; every call marks the session seen   |
-| `POST /v1/wallet/spark/sign-requests/:id/answer`  | stores the device's answer (204)                                                                         |
-| `POST /v1/wallet/spark/sign-requests/:id/refusal` | stores the device's refusal, a short code only (204)                                                     |
-| `GET /v1/wallet/spark/payments`                   | the payment history, `offset` 0–10000, `limit` 1–100                                                     |
-| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                           |
-| `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                       |
-| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice)                                            |
-| `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs                                   |
-| `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package                                           |
-| `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only                                       |
+| Route                                             | Does                                                                                                                                          |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/wallet/spark/identity-challenge`        | a challenge for `identityPublicKey` and `purpose` (`address` or `session`), valid 120 s, single use                                           |
+| `PUT /v1/wallet/spark/session`                    | starts the device session for the identity of the account's Spark address, with `challenge`, `signature`                                      |
+| `DELETE /v1/wallet/spark/session`                 | ends the session (204)                                                                                                                        |
+| `GET /v1/wallet/spark/state`                      | session (live or not), wallet status, balance, sync time                                                                                      |
+| `GET /v1/wallet/spark/sign-requests`              | the pending sign requests; `waitSeconds` 0–25 waits on the database; every call marks the session seen                                        |
+| `POST /v1/wallet/spark/sign-requests/:id/answer`  | stores the device's answer (204)                                                                                                              |
+| `POST /v1/wallet/spark/sign-requests/:id/refusal` | stores the device's refusal, a short code only (204)                                                                                          |
+| `GET /v1/wallet/spark/payments`                   | the payment history, `offset` 0–10000, `limit` 1–100                                                                                          |
+| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                                                                |
+| `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                                                            |
+| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice)                                                                                 |
+| `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs                                                                        |
+| `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package; with `confirmation` while the account asks for a passkey before every payment |
+| `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only                                                                            |
 
 Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, and validation errors:
 
-| Code                          | Status | When                                                                                    |
-| ----------------------------- | ------ | --------------------------------------------------------------------------------------- |
-| `SparkAddressMissing`         | 409    | the account has no stored Spark address, so no session can be started                   |
-| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                          |
-| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                   |
-| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails  |
-| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                   |
-| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                  |
-| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                            |
-| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step |
-| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                    |
-| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                |
-| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                      |
-| `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice         |
-| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                 |
-| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet                  |
+| Code                          | Status | When                                                                                                                                                                                        |
+| ----------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SparkAddressMissing`         | 409    | the account has no stored Spark address, so no session can be started                                                                                                                       |
+| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                                                                                                                              |
+| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                                                                                                                       |
+| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails                                                                                                      |
+| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                                                                                                                       |
+| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                                                                                                                      |
+| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                                                                                                                                |
+| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step                                                                                                     |
+| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                                                                                                                        |
+| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                                                                                                                    |
+| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                                                                                                                          |
+| `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice                                                                                                             |
+| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                                                                                                                     |
+| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet                                                                                                                      |
+| `PaymentConfirmationRequired` | 403    | a signature without `confirmation` while the account's setting "passkey before every payment" is on (section "Payment confirmation", also for the codes of an assertion that does not hold) |
 
 ## Esplora proxy
 
@@ -1148,7 +1155,10 @@ Errors:
 ### `POST submit`
 
 Request: `{ "prepareId": uuid }` and at most one of `transactionHex` (the signed transaction) and `psbt` (the signed
-PSBT in base64, finalized or not; this service finalizes it, which needs no key).
+PSBT in base64, finalized or not; this service finalizes it, which needs no key). While the account's setting "passkey
+before every payment" is on (section "Payment confirmation"), a signed transaction that is not queued yet also needs
+`confirmation`, the passkey assertion for this prepared payment; without it submit answers 403
+`PaymentConfirmationRequired` and queues nothing.
 
 Without either, submit answers the stored outcome of the prepared payment, for a client that lost the answer or the
 signed transaction (a reload, a new login): the answers of a repeated submit below, or 409 `PaymentNotSubmitted` when
@@ -1207,6 +1217,11 @@ Errors:
 - 400 `TransactionNotSigned`: an input is no complete P2WPKH spend of the prepared input (no witness, a witness not of
   two items, an empty or longer than 73-byte signature, a public key that is not compressed or not the key of the
   prepared input's address), also on a repeat after a successful submit; or the PSBT cannot be finalized.
+- 400 `BadRequest`: `confirmation` present and no object.
+- 403 `PaymentConfirmationRequired`: a signed transaction without `confirmation` while the account's setting "passkey
+  before every payment" is on (section "Payment confirmation", also for the codes of an assertion that does not hold:
+  400 `ChallengeInvalid`, 400 `PrfResultsRefused`, 404 `PasskeyCredentialNotFound`, 401 `PasskeyCredentialRevoked`).
+  Checked after the transaction and its signatures and before the locks; nothing is queued.
 - 404 `EsploraNotConfigured`: unknown `:blockchain`, or `BitcoinRegtest` on `prd`.
 - 404 `PrepareNotFound`: `prepareId` is not a UUID, unknown, deleted, or another wallet's or another blockchain's id,
   or the id of a DFX Ultra prepared payment (submitted or not; section "DFX Ultra").
@@ -1293,7 +1308,9 @@ the session check and the body. Each one answers from the database only.
   combines the devices one at a time: it sends the first device's PSBT, then the `psbt` of that answer, which carries
   no previous transactions, together with the second device's PSBT.
 - `submit` `{ preparedId, psbt }`: finalizes a PSBT with two valid signatures on every input (400 `TransactionNotSigned`
-  otherwise) and queues the transaction for the broadcaster of the sync service. It answers like `POST submit` of the
+  otherwise) and queues the transaction for the broadcaster of the sync service. While the account's setting "passkey
+  before every payment" is on, a payment that is not queued yet also needs `confirmation` (403
+  `PaymentConfirmationRequired` without it; section "Payment confirmation"). It answers like `POST submit` of the
   Bitcoin routes, also 409 `PaymentUnresolved` while another payment of the wallet account is `queued`.
 - `combine` and `submit` share a budget of 20 requests per wallet account and minute in each instance (429
   `SignatureRateLimited`), taken before the PSBTs are decoded.
@@ -2229,6 +2246,111 @@ both 503 `PasskeyNotConfigured` on an instance without a relying party, as on th
   "stay unlocked on this device" keeps a device-bound wrapping of the data key, opened only after a passkey sign-in with
   user verification, for at most 7 days, off by default. The password itself is never stored, and nothing is stored in
   plaintext.
+
+## Payment confirmation
+
+"Passkey before every payment" is a setting of the wallet account, off by default. While it is off, a payment is
+confirmed in the app as before and the routes below change nothing. While it is on, the three routes that take the
+device's signature of a payment accept it only together with a fresh passkey assertion with user verification for
+exactly that payment:
+
+- `POST /v1/wallet/bitcoin/:blockchain/submit` with a signed transaction (section "`POST submit`"),
+- `POST /v1/wallet/ultra/:blockchain/submit` (section "DFX Ultra"),
+- `POST /v1/wallet/spark/send/:id/signature` (section "Spark").
+
+Everything in this section belongs to the feature `paymentConfirmation` (section "Features": `true` in `dev`, `false`
+in `stg`, `prd`, and `loc`). While the feature is off, the four routes of this section answer 403
+`WalletFeatureDisabled` before the session check, and the three payment routes ignore the stored setting and the
+field `confirmation`. Every route reads and writes only the database of this service: the assertion is verified here
+against the stored public key of the passkey, with no call to anything else (docs/architecture-rule.md).
+
+The setting is stored in this service (`wallet_account.passkey_before_payment`, migration
+`1799140000000-PaymentConfirmation`), not on the device: it belongs to the account, so it holds on every device and for
+every session of the account, and it cannot be dropped by clearing a device. The check runs here as well as in the
+client: a client that skips it gets no signature stored.
+
+### Routes
+
+Guard order: the feature (403 `WalletFeatureDisabled`), the session (401), the JSON types of the body (400
+`BadRequest`), then the route.
+
+| Route                                                | Request                                           | Answer                                         |
+| ---------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------- |
+| `GET /v1/wallet/payment-confirmation`                | -                                                 | 200 `{ passkeyBeforePayment: boolean }`        |
+| `POST /v1/wallet/payment-confirmation/setting/begin` | `{}`                                              | 200 WebAuthn request options and `challengeId` |
+| `PUT /v1/wallet/payment-confirmation/setting`        | `{ passkeyBeforePayment, challengeId, response }` | 200 `{ passkeyBeforePayment: boolean }`        |
+| `POST /v1/wallet/payment-confirmation/begin`         | `{ kind, paymentId }`                             | 200 WebAuthn request options and `challengeId` |
+
+- A begin answers the fields of `PublicKeyCredentialRequestOptionsJSON` (`challenge`, `rpId`, `timeout` 60000,
+  `userVerification: "required"`, `allowCredentials` with the account's active passkeys) and `challengeId` (a UUID),
+  as `POST /v1/wallet/revoke/begin` does. The device answers with `navigator.credentials.get` and sends
+  `challengeId` and the result as `response` (`AuthenticationResponseJSON`). A response with PRF results is refused.
+- `PUT setting` takes `passkeyBeforePayment` (boolean), `challengeId` (string) and `response` (object). Switching on
+  and switching off both need the assertion: whoever holds an unlocked device with a live session cannot switch the
+  check off. Its challenge is bound to the account and to the session that began it.
+- `POST begin` takes `kind`, `"bitcoin"` (a prepared payment of the Bitcoin routes or of a DFX Ultra account) or
+  `"spark"` (a Spark send), and `paymentId` (a UUID): the `prepareId` (Ultra: `preparedId`) or the `id` of the send.
+  Its challenge is bound to the account and to that payment. It is answered whatever the setting says.
+- A challenge lives 300 seconds and is used once. A session holds at most 5 live challenges of each of the two kinds
+  (a further begin replaces its oldest one), an account at most 20 per client and 100 per network, as for revocations
+  (429 `ChallengeRateLimited`).
+
+### On the payment routes
+
+The three payment routes take the optional field `confirmation`: `{ challengeId, response }`, the answer to
+`POST /v1/wallet/payment-confirmation/begin` for this payment. While the setting of the account is on:
+
+- without `confirmation` they answer 403 `PaymentConfirmationRequired` and store nothing;
+- with it, the assertion must be of a challenge begun for this account and exactly this payment, by an active passkey
+  of the account, with user verification; any session of the account may hand it in;
+- one assertion allows one signature. The Bitcoin and Ultra submits check it before they take their locks and use it
+  up under them, directly before the payment is queued: a submit that is refused for another reason (409
+  `PaymentUnresolved`, 410 `PrepareExpired`, 503 `SpendLockBusy`, a transaction that does not fit) leaves it usable.
+  The Spark signature uses it up before the signature is stored.
+
+What needs no assertion, because no signature is stored: a submit without a signed transaction (the outcome of a
+prepared payment), the repeated submit of a payment that is already queued, `POST prepare`, `POST combine`,
+`POST prepare/:prepareId/cancel`, and `POST /v1/wallet/spark/send/:id/refusal`. The Bitcoin submit checks the signed
+transaction first, so a transaction that does not fit the prepared payment answers its own code whatever the setting.
+
+The order of calls before a Bitcoin payment is sent while the setting is on: `POST prepare`; the user confirms;
+`POST /v1/wallet/payment-confirmation/begin` with `kind: "bitcoin"` and the `prepareId`; the passkey prompt; the device
+signs the PSBT; `POST submit` with `prepareId`, the signed transaction and `confirmation`. Before a Spark send is
+signed: `POST /v1/wallet/spark/send`; `GET /v1/wallet/spark/send/:id` until it is `prepared`; the user confirms;
+`POST /v1/wallet/payment-confirmation/begin` with `kind: "spark"` and the `id`; the passkey prompt; the device signs the
+package; `POST /v1/wallet/spark/send/:id/signature` with `signature` and `confirmation`. The client reads the setting
+with `GET /v1/wallet/payment-confirmation` (and the feature in `GET /v1/wallet/config`) and asks for the passkey
+before it signs; an answer 403 `PaymentConfirmationRequired` means the setting was switched on meanwhile.
+
+### Codes
+
+| Code                          | Status | When                                                                                                                                                                     |
+| ----------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `WalletFeatureDisabled`       | 403    | a route of this section while the feature is off                                                                                                                         |
+| `PaymentConfirmationRequired` | 403    | a payment route without `confirmation` while the account's setting is on; with `userMessage`                                                                             |
+| `ChallengeInvalid`            | 400    | the challenge is unknown, used, expired, or of another purpose, session (setting) or payment; or the assertion does not verify (signature, origin, no user verification) |
+| `PrfResultsRefused`           | 400    | the response carries PRF results                                                                                                                                         |
+| `PasskeyCredentialNotFound`   | 404    | the assertion is of no passkey of the account; a begin for an account without an active passkey                                                                          |
+| `PasskeyCredentialRevoked`    | 401    | the assertion is of a revoked passkey                                                                                                                                    |
+| `PrepareNotFound`             | 404    | `begin` with `kind: "bitcoin"`: the account has no such prepared payment                                                                                                 |
+| `SparkRequestNotFound`        | 404    | `begin` with `kind: "spark"`: the account has no such send                                                                                                               |
+| `ChallengeRateLimited`        | 429    | a begin beyond the limits above                                                                                                                                          |
+| `ChallengeLockBusy`           | 503    | a begin while the challenge lock is busy, with `Retry-After: 2`                                                                                                          |
+| `BadRequest`                  | 400    | a body field missing or of another JSON type; `confirmation` present and no object                                                                                       |
+| `SessionInvalid`              | 401    | the account of the session is gone                                                                                                                                       |
+
+### Accounts and decisions
+
+- Every wallet account is created by a passkey registration with user verification (`POST /v1/wallet/register/finish`),
+  whatever its seed protection (`prf` or `password`) and whatever wallets it holds (imported seeds, private-key and
+  watch-only wallets, hardware wallets, DFX Ultra accounts). So every account that has a session has a passkey that
+  can give the assertion; a hardware wallet signs the payment, the passkey of the account confirms it.
+- The passkey that confirms a payment or switches the setting is the one that signs in. An account whose passkeys
+  are all lost cannot sign in either, so the setting locks nobody out who could otherwise pay.
+- Switching the feature off is the operational way out: the payment routes then ignore the setting.
+- A DFX Ultra payment needs one assertion of the account at its submit, not one per co-signer.
+- The assertion signs the challenge only; the payment it belongs to is bound on the server. What the user confirms is
+  what the client shows before the prompt, and what the device signs is checked by the client as before.
 
 ## Database
 

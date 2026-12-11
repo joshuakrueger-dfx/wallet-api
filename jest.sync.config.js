@@ -4,7 +4,8 @@
 // `1799120000000-PortfolioFiatHolding`), of the DFX history (migrations `1798950000000-DfxHistory` and
 // `1799130000000-HistoryPayoutKind`) and its business receipts and CoinTracking export, of the wallets
 // of an account (routes, migration `1799010000000-WalletManagement`), of the fiat balances (endpoint side in
-// test/fiat/, sync side in test/sync/dfx/, migration `1799100000000-FiatBalance`), and of the feature switches and
+// test/fiat/, sync side in test/sync/dfx/, migration `1799100000000-FiatBalance`), of the passkey confirmation of
+// payments (test/payment-confirmation/, migration `1799140000000-PaymentConfirmation`), and of the feature switches and
 // their guard (`test/wallet-features.spec.ts`), with 100 % coverage of these modules: `npm run test:sync`. The
 // `*.db-spec.ts` tests need a Postgres database that they wipe, named by SYNC_TEST_DATABASE_URL (docs/sync-service.md).
 // `npm test` runs the `*.spec.ts` tests as well, without the database.
@@ -47,6 +48,9 @@ module.exports = {
     // The wallets of an account (README, "Wallets").
     '<rootDir>/test/wallets/**/*.spec.ts',
     '<rootDir>/test/wallets/**/*.db-spec.ts',
+    // "Passkey before every payment" (README, "Payment confirmation"): the setting, its routes, and the check on submit.
+    '<rootDir>/test/payment-confirmation/**/*.spec.ts',
+    '<rootDir>/test/payment-confirmation/**/*.db-spec.ts',
   ],
   moduleFileExtensions: ['ts', 'js', 'json'],
   clearMocks: true,
@@ -117,6 +121,9 @@ module.exports = {
     // The wallets of an account (endpoint side).
     'src/wallets/**/*.ts',
     'src/migrations/1799010000000-WalletManagement.ts',
+    // "Passkey before every payment" (endpoint side; its check on the Bitcoin submit is in the files above).
+    'src/payment-confirmation/**/*.ts',
+    'src/migrations/1799140000000-PaymentConfirmation.ts',
   ],
   // The regtest integration tests run on their own: `npm run test:sync:regtest`.
   testPathIgnorePatterns: ['/node_modules/', '<rootDir>/test/sync/regtest/'],

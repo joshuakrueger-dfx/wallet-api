@@ -874,8 +874,9 @@ a database: they are heavy suites of `.github/workflows/wallet-api-heavy.yml`, s
   portfolio (its sync job in `src/sync/portfolio/`, its routes in `src/portfolio/`, the migration
   `1798800000000-PortfolioHistory`, tests in `test/portfolio/`), the DFX history routes (`src/dfx-history/`, the
   migration `1798950000000-DfxHistory`, tests in `test/dfx-history/`; its sync side is under `src/sync/dfx/`, tests in
-  `test/sync/dfx/`), and the fiat balances (`src/fiat/`, the migration `1799100000000-FiatBalance`, tests in
-  `test/fiat/` and `test/sync/dfx/`). It needs a Postgres server of its own: the tests wipe the database of
+  `test/sync/dfx/`), the fiat balances (`src/fiat/`, the migration `1799100000000-FiatBalance`, tests in
+  `test/fiat/` and `test/sync/dfx/`), and the passkey confirmation of payments (`src/payment-confirmation/`, the
+  migration `1799140000000-PaymentConfirmation`, tests in `test/payment-confirmation/`). It needs a Postgres server of its own: the tests wipe the database of
   `SYNC_TEST_DATABASE_URL` and drop and recreate the roles `wallet_api` and `wallet_sync` (roles belong to the server).
   Its user must be a superuser:
 

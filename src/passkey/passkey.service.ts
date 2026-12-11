@@ -14,7 +14,11 @@ import { ClientKeys } from '../common/client-key.service';
 import { walletError } from '../common/wallet-error';
 import { RelyingPartyService } from '../config/relying-party.service';
 import { EncryptedSecretStore } from '../encrypted-secret/encrypted-secret.store';
-import { PasskeyChallenge, PasskeyChallengePurpose } from '../entities/passkey-challenge.entity';
+import {
+  PasskeyChallenge,
+  PasskeyChallengePurpose,
+  SessionChallengePurpose,
+} from '../entities/passkey-challenge.entity';
 import { PasskeyCredential } from '../entities/passkey-credential.entity';
 import { SeedProtection, WalletAccount } from '../entities/wallet-account.entity';
 import { END_ACCOUNT_SESSIONS_SQL, SessionService } from '../auth/session.service';
@@ -160,6 +164,11 @@ function uniqueViolation(error: unknown): boolean {
   }
   const record = error as { code?: unknown; driverError?: { code?: unknown } };
   return record.code === '23505' || record.driverError?.code === '23505';
+}
+
+/** True for the purposes whose challenges belong to one session of one account. */
+function isSessionPurpose(purpose: PasskeyChallengePurpose): purpose is SessionChallengePurpose {
+  return purpose !== 'register' && purpose !== 'authenticate';
 }
 
 function lockNotAvailable(error: unknown): boolean {
@@ -435,6 +444,74 @@ export class PasskeyService {
    * `PasskeyCredentialRevoked`); returns once the challenge is used, so one assertion allows one change.
    */
   async verifyStepUp(walletAccountId: string, sessionKey: string, body: unknown): Promise<void> {
+    await this.consumeChallenge(await this.verifySessionAssertion('step-up', walletAccountId, sessionKey, body));
+  }
+
+  /**
+   * The challenge before the setting "passkey before every payment" of the account changes (README, "Payment
+   * confirmation"): as {@link beginStepUp}, under its own purpose, so an assertion given for a password change never
+   * changes the setting and the other way round.
+   */
+  async beginPaymentSettingChange(
+    walletAccountId: string,
+    sessionKey: string,
+    client: ClientKeys | null,
+    origin?: string,
+  ): Promise<AuthenticateBeginResult> {
+    return this.beginAccountCeremony('payment-setting', walletAccountId, sessionKey, client, origin);
+  }
+
+  /** Checks and uses up the assertion of {@link beginPaymentSettingChange}; throws as {@link verifyStepUp}. */
+  async verifyPaymentSettingChange(walletAccountId: string, sessionKey: string, body: unknown): Promise<void> {
+    await this.consumeChallenge(
+      await this.verifySessionAssertion('payment-setting', walletAccountId, sessionKey, body),
+    );
+  }
+
+  /**
+   * The challenge of the passkey assertion for one payment (README, "Payment confirmation"): bound to the account and
+   * to `paymentRef`, the payment whose signature it allows. It counts in the limits of the session that began it, as
+   * every challenge of a session; any session of the account may answer it, since the payment routes know the account
+   * and the payment, and the assertion itself needs a passkey of the account with user verification.
+   */
+  async beginPaymentConfirmation(
+    walletAccountId: string,
+    sessionKey: string,
+    paymentRef: string,
+    client: ClientKeys | null,
+    origin?: string,
+  ): Promise<AuthenticateBeginResult> {
+    return this.beginAccountCeremony('payment', walletAccountId, sessionKey, client, origin, paymentRef);
+  }
+
+  /**
+   * Checks the assertion of {@link beginPaymentConfirmation} for exactly `paymentRef` (`{ challengeId, response }`)
+   * without using it up, and answers `use`, which uses it up: it throws 400 `ChallengeInvalid` when the challenge was
+   * used or expired meanwhile, so one assertion allows one signature. The caller runs `use` once nothing else can
+   * refuse the payment any more, so a request that is refused for another reason does not cost the user a prompt.
+   * Throws as {@link verifyStepUp}; an assertion for another payment is 400 `ChallengeInvalid`.
+   */
+  async checkPaymentConfirmation(
+    walletAccountId: string,
+    paymentRef: string,
+    body: unknown,
+  ): Promise<{ use: () => Promise<void> }> {
+    const challengeId = await this.verifySessionAssertion('payment', walletAccountId, null, body, paymentRef);
+    return { use: () => this.consumeChallenge(challengeId) };
+  }
+
+  /**
+   * Verifies an assertion (`{ challengeId, response }`) of a challenge of `purpose` of this account and session (a
+   * `payment` challenge: of this account and payment, `sessionKey` null), given by an active passkey of the account
+   * with user verification. Answers the id of the challenge, which the caller uses up.
+   */
+  private async verifySessionAssertion(
+    purpose: SessionChallengePurpose,
+    walletAccountId: string,
+    sessionKey: string | null,
+    body: unknown,
+    paymentRef: string | null = null,
+  ): Promise<string> {
     const payload = (body ?? {}) as Record<string, unknown>;
     const response = payload.response as (AuthenticationResponseJSON & PasskeyResponseLike) | undefined;
     const rp = this.relyingParty.assertConfigured(clientDataOrigin(response?.response?.clientDataJSON));
@@ -451,8 +528,12 @@ export class PasskeyService {
     if (credential.revokedAt) {
       throw walletError(401, 'PasskeyCredentialRevoked');
     }
-    const challenge = await this.findUsableChallenge(response.response?.clientDataJSON, payload.challengeId, 'step-up');
-    if (challenge.walletAccountId !== walletAccountId || challenge.sessionKey !== sessionKey) {
+    const challenge = await this.findUsableChallenge(response.response?.clientDataJSON, payload.challengeId, purpose);
+    if (
+      challenge.walletAccountId !== walletAccountId ||
+      (sessionKey !== null && challenge.sessionKey !== sessionKey) ||
+      (challenge.paymentRef ?? null) !== paymentRef
+    ) {
       throw walletError(400, 'ChallengeInvalid');
     }
     const verified = await this.verifier.verifyAuthentication({
@@ -470,16 +551,17 @@ export class PasskeyService {
     if (!verified.verified) {
       throw walletError(400, 'ChallengeInvalid');
     }
-    await this.consumeChallenge(challenge.id);
+    return challenge.id;
   }
 
-  /** The begin of a ceremony of one session of an account (`revoke` or `step-up`). */
+  /** The begin of a ceremony of one session of an account (every purpose but `register` and `authenticate`). */
   private async beginAccountCeremony(
-    purpose: 'revoke' | 'step-up',
+    purpose: SessionChallengePurpose,
     walletAccountId: string,
     sessionKey: string,
     client: ClientKeys | null,
     origin?: string,
+    paymentRef: string | null = null,
   ): Promise<AuthenticateBeginResult> {
     const rp = this.relyingParty.assertConfigured(origin);
     const credentials = await this.credentials.findBy({ walletAccountId });
@@ -504,6 +586,7 @@ export class PasskeyService {
       client,
       randomUUID(),
       sessionKey,
+      paymentRef,
     );
     return { options, challengeId: stored.id };
   }
@@ -620,9 +703,10 @@ export class PasskeyService {
     client: ClientKeys | null,
     id = randomUUID(),
     sessionKey: string | null = null,
+    paymentRef: string | null = null,
   ): Promise<PasskeyChallenge> {
-    // A step-up challenge is counted like a revoke challenge, under its own purpose.
-    const revoke = purpose === 'revoke' || purpose === 'step-up';
+    // A challenge of every other session purpose is counted like a revoke challenge, under its own purpose.
+    const revoke = isSessionPurpose(purpose);
     // A revocation is owned by its account and session; an unowned one would escape the per-session limit.
     if (revoke && (!walletAccountId || !sessionKey)) {
       throw new Error('A revoke challenge needs its wallet account and session');
@@ -639,7 +723,16 @@ export class PasskeyService {
       await this.checkCeremonyLimits(this.challenges, new Date(), clientKey, clientNetworkKey);
     }
     try {
-      return await this.lockedStore(challenge, purpose, walletAccountId, clientKey, clientNetworkKey, id, sessionKey);
+      return await this.lockedStore(
+        challenge,
+        purpose,
+        walletAccountId,
+        clientKey,
+        clientNetworkKey,
+        id,
+        sessionKey,
+        paymentRef,
+      );
     } catch (error) {
       if (lockNotAvailable(error)) {
         throw walletError(503, 'ChallengeLockBusy');
@@ -657,8 +750,9 @@ export class PasskeyService {
     clientNetworkKey: string | null,
     id: string,
     sessionKey: string | null,
+    paymentRef: string | null,
   ): Promise<PasskeyChallenge> {
-    const revoke = purpose === 'revoke' || purpose === 'step-up';
+    const revoke = isSessionPurpose(purpose);
     return this.dataSource.transaction(async (manager) => {
       await manager.query(`SELECT set_config('lock_timeout', $1, true)`, [`${CHALLENGE_LOCK_TIMEOUT_MS}ms`]);
       await manager.query('SELECT pg_advisory_xact_lock($1::bigint)', [CHALLENGE_ADVISORY_LOCK]);
@@ -712,6 +806,7 @@ export class PasskeyService {
         clientKey,
         clientNetworkKey,
         sessionKey: revoke ? sessionKey : null,
+        paymentRef: purpose === 'payment' ? paymentRef : null,
         expiresAt: new Date(now.getTime() + CHALLENGE_TTL_SECONDS * 1000),
         usedAt: null,
       });

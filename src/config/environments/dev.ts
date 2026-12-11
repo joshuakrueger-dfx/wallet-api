@@ -23,6 +23,7 @@ export const DevEnvironment: EnvironmentConfig = {
     fiatBalances: true, // EUR and CHF balances of the linked DFX account
     hardwareWallets: true, // BIP-32 derivation in prepared payments for Ledger, Trezor, and BitBox (403 while off)
     passwordWallet: true, // wallet seed of a passkey without PRF under a personal password (/v1/wallet/seed)
+    paymentConfirmation: true, // setting "passkey before every payment" and its check on the payment routes
     portfolioHistory: true, // GET /v1/wallet/portfolio and /portfolio/history, and the portfolio sync job
     ultra: true, // DFX Ultra 2-of-3 multisig account, /v1/wallet/ultra/* (403 while off)
     walletManagement: true, // /v1/wallet/wallets: wallet list, watch-only and private-key wallets

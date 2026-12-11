@@ -122,9 +122,11 @@ The heavy suites need a Postgres database. They are no required check and start 
   its routes, and the migrations `1798800000000-PortfolioHistory` and `1799120000000-PortfolioFiatHolding`), of the
   DFX history (its sync jobs, its routes, and the migrations `1798950000000-DfxHistory` and
   `1799130000000-HistoryPayoutKind`) with its business receipts and CoinTracking export, of the wallets of an account
-  (routes, the shared plaintext detector, and the migration `1799010000000-WalletManagement`), and of the fiat balances
-  (their sync jobs, the route, and the migration `1799100000000-FiatBalance`), among them the grants of the two
-  database roles, and 100 % coverage of their modules.
+  (routes, the shared plaintext detector, and the migration `1799010000000-WalletManagement`), of the fiat balances
+  (their sync jobs, the route, and the migration `1799100000000-FiatBalance`), and of the passkey confirmation of
+  payments (the setting, its routes, the check on the submits, and the migration
+  `1799140000000-PaymentConfirmation`), among them the grants of the two database roles, and 100 % coverage of their
+  modules.
 - `npm run test:spark` (Spark tests; needs `SYNC_TEST_DATABASE_URL` as well): the Spark endpoints, their tables and
   grants, and 100 % coverage of `src/spark/` and the Spark migration.
 
@@ -835,7 +837,13 @@ The DFX feature configuration model of the DFX team rule set, and where this rep
    on, and `test/wallet-features.spec.ts` and the tests of each feature cover both positions
    (`test/dfx-history/dfx-history-http.spec.ts`, `test/sync/dfx/dfx-config.spec.ts`, `test/sync/dfx/dfx-module.spec.ts`
    for `dfxHistory`, `test/ultra-feature-guard.spec.ts` for `ultra`, `test/business-receipts/business-receipt-http.spec.ts`
-   for `businessReceipts`). Deviation: `GET /v1/wallet/history/:id/receipt` (on while `businessReceipts` and
+   for `businessReceipts`, `test/payment-confirmation/` for `paymentConfirmation`). Deviation: `paymentConfirmation`
+   is also a request field (`confirmation`) and a stored setting that three routes which stay on read
+   (`POST /v1/wallet/bitcoin/:blockchain/submit`, `POST /v1/wallet/ultra/:blockchain/submit`,
+   `POST /v1/wallet/spark/send/:id/signature`): while it is off they ignore both and answer as before the feature, so
+   the setting an account switched on while it was on is not enforced then (README.md, "Payment confirmation").
+   Recommendation: keep it so; switching the feature off is the way out when the check itself fails, and it must not
+   keep a user from paying. Deviation: `GET /v1/wallet/history/:id/receipt` (on while `businessReceipts` and
    `dfxHistory` are on) answers a chain entry with the chain receipt, and refuses it while `chainReceipts` is off (403
    `WalletFeatureDisabled`) or the `bitcoin` family is off (403 `WalletFamilyDisabled`) only after the session check,
    the receipt budget, the check of the query, and the read of the entry, because only the entry says whether it is a

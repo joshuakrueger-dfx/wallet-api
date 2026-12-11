@@ -129,6 +129,7 @@ type Context = {
   authenticateBody: () => Promise<unknown>;
   revokeBody: () => Promise<unknown>;
   passwordChangeBody: () => Promise<unknown>;
+  paymentSettingBody: () => Promise<unknown>;
   sparkSessionBody: () => Promise<unknown>;
   /** The body of combine (two PSBTs, each signed by one key) or submit (one PSBT with both signatures). */
   ultraBody: (route: 'combine' | 'submit') => Promise<unknown>;
@@ -795,6 +796,60 @@ function cases(context: Context): Case[] {
       json: () => context.passwordChangeBody(),
     },
 
+    // "Passkey before every payment" (feature paymentConfirmation, switched on for this test): the setting of the
+    // account and the assertions it needs, from the database of this service only.
+    {
+      route: 'GET /v1/wallet/payment-confirmation',
+      label: 'payment confirmation setting',
+      status: 200,
+      method: 'GET',
+      path: '/v1/wallet/payment-confirmation',
+      session: true,
+    },
+    // The same route with the `paymentConfirmation` feature switched off (stg and prd): refused before the session.
+    {
+      route: 'GET /v1/wallet/payment-confirmation',
+      label: 'payment confirmation setting while the paymentConfirmation feature is off',
+      status: 403,
+      code: 'WalletFeatureDisabled',
+      method: 'GET',
+      path: '/v1/wallet/payment-confirmation',
+      session: true,
+      featureOff: 'paymentConfirmation',
+    },
+    {
+      // The account of a software passkey: the begin stores a challenge for it.
+      route: 'POST /v1/wallet/payment-confirmation/setting/begin',
+      label: 'begin a change of the payment confirmation setting',
+      status: 200,
+      method: 'POST',
+      path: '/v1/wallet/payment-confirmation/setting/begin',
+      session: 'stepUp',
+      json: {},
+    },
+    {
+      // A valid assertion of that passkey: the change uses it up and stores the setting (off, as it was, so the
+      // payment routes of the other cases answer as before).
+      route: 'PUT /v1/wallet/payment-confirmation/setting',
+      label: 'change the payment confirmation setting',
+      status: 200,
+      method: 'PUT',
+      path: '/v1/wallet/payment-confirmation/setting',
+      session: 'stepUp',
+      json: () => context.paymentSettingBody(),
+    },
+    {
+      // The lookup of the payment reaches the database: the account has no such prepared payment.
+      route: 'POST /v1/wallet/payment-confirmation/begin',
+      label: 'begin the confirmation of a payment',
+      status: 404,
+      code: 'PrepareNotFound',
+      method: 'POST',
+      path: '/v1/wallet/payment-confirmation/begin',
+      session: 'stepUp',
+      json: { kind: 'bitcoin', paymentId: '00000000-0000-4000-8000-0000000b17c1' },
+    },
+
     // Wallets (feature walletManagement, switched on for this test): the database of this service only.
     {
       route: 'GET /v1/wallet/wallets',
@@ -1013,6 +1068,15 @@ describe('architecture rule: every wallet-api endpoint answers from its own data
             },
           },
         ],
+      };
+    },
+    // A fresh assertion of the passkey of the account for a change of its payment confirmation setting.
+    paymentSettingBody: async () => {
+      const begin = await post('/v1/wallet/payment-confirmation/setting/begin', {}, stepUpToken);
+      return {
+        passkeyBeforePayment: false,
+        challengeId: begin.challengeId,
+        response: stepper.authenticate(begin.challenge),
       };
     },
     // The stored Spark address is the key of the secret 1 (VALID_SPARK_ADDRESS); the device proves it holds it.

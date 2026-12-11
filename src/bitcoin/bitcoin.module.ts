@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { WalletConfigModule } from '../config/config.module';
 import { WalletFeatureGuard } from '../config/wallet-feature.guard';
+import { PaymentConfirmationModule } from '../payment-confirmation/payment-confirmation.module';
 import { AccountLimiter } from './account-limiter';
 import { BalanceHistoryLimiter } from './balance-history-limiter';
 import { BitcoinBalanceHistoryController } from './bitcoin-balance-history.controller';
@@ -19,7 +20,8 @@ import { UltraStore } from './ultra/ultra.store';
 import { UltraSignatureLimiter } from './ultra/ultra-signature-limiter';
 
 @Module({
-  imports: [AuthModule, WalletConfigModule, ChainModule],
+  // PaymentConfirmationModule: the passkey assertion a submit needs while the account asks for one.
+  imports: [AuthModule, WalletConfigModule, ChainModule, PaymentConfirmationModule],
   controllers: [BitcoinController, BitcoinSendController, BitcoinBalanceHistoryController, UltraController],
   providers: [
     BitcoinSendService,

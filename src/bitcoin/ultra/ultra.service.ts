@@ -386,7 +386,8 @@ export class UltraService {
   /**
    * Finalizes a PSBT of the prepared payment with two valid signatures on every input (400 `TransactionNotSigned`
    * otherwise) and queues the transaction in the outbox for the broadcaster of the sync service; answers like
-   * `POST /v1/wallet/bitcoin/:blockchain/submit`.
+   * `POST /v1/wallet/bitcoin/:blockchain/submit`. As there, a payment that is not queued yet needs `confirmation`
+   * while the account's setting "passkey before every payment" is on (403 `PaymentConfirmationRequired`).
    */
   async submit(walletAccountId: string, blockchain: string, dto: UltraSubmitRequestDto): Promise<SubmitResult> {
     chainNetwork(this.environment, blockchain);
@@ -402,6 +403,9 @@ export class UltraService {
     }
     // Expiry is checked under the locks only, as on the submit of the Bitcoin routes: a parallel submit of the same
     // payment that is still queuing it must be answered with its row, never with 410.
+    // The passkey assertion for this payment, while the account asks for one: checked before the locks, used up under
+    // them directly before the payment is queued.
+    const confirmed = await this.sendService.confirmedPayment(walletAccountId, record.id, dto.confirmation);
     const queued = await this.send.underSpendLock(blockchain, walletAccountId, async (spend) => {
       const locked = await spend.lockPrepared(record.id, walletAccountId);
       if (!locked) {
@@ -421,6 +425,7 @@ export class UltraService {
       if (unresolved && unresolved.prepareId !== locked.id) {
         throw paymentUnresolved(unresolved);
       }
+      await confirmed.use();
       // Two keys of the account signed every input: the addresses without owner become the account's.
       await spend.claimOwnership(
         walletAccountId,
