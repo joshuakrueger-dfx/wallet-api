@@ -1544,6 +1544,85 @@ session, the budget, `currency`, `period`, then the stored price. Errors:
 
 `POST balance-history` and `POST account` are unchanged.
 
+## Spark state and receive requests
+
+What `GET /v1/wallet/spark/state`, `PUT /v1/wallet/spark/session`, `POST /v1/wallet/spark/receive`, and
+`GET /v1/wallet/spark/receive/:id` (section "Spark") answer. All of it comes from the database of this service; the
+client converts nothing and decodes nothing (section "Where the logic lives").
+
+**State.** `GET state` and `PUT session` answer:
+
+```json
+{
+  "session": { "live": true, "startedAt": "2026-12-11T11:59:00.000Z", "lastSeenAt": "2026-12-11T12:00:00.000Z" },
+  "wallet": {
+    "status": "ready",
+    "errorCode": null,
+    "balanceSats": 2500,
+    "balanceFiat": {
+      "chf": "1.81",
+      "eur": "1.95",
+      "usd": "2.26",
+      "priceTime": "2026-12-11T11:59:50.000Z",
+      "stale": false
+    },
+    "syncedAt": "2026-12-11T11:59:58.000Z"
+  }
+}
+```
+
+`wallet.balanceFiat` is the value of `balanceSats` at the current prices the sync service keeps (`price_quote`, the
+prices of `GET /v1/wallet/prices`):
+
+| Field               | Type           | Meaning                                                                                                                                                                      |
+| ------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `balanceFiat`       | object or null | `null` while `balanceSats` is `null` (no balance synced yet); else the object below                                                                                          |
+| `chf`, `eur`, `usd` | string or null | the value in that currency, a decimal string with two places, rounded half up; `null` when the price of that currency is missing or was last synced more than 60 seconds ago |
+| `priceTime`         | string or null | the oldest source time of the prices the values were computed with, ISO 8601; `null` when no currency has a value                                                            |
+| `stale`             | boolean        | `true` when at least one of the three currencies has no value                                                                                                                |
+
+The freshness rule is the one of the price routes (60 seconds since the last sync of the price, section "Prices").
+Unlike `GET /v1/wallet/prices`, which still answers an old price with `stale: true`, a balance is never valued at an
+old price: the currency then has no value. The conversion is exact (the price is taken as the decimal number it is
+stored as; no floating-point arithmetic).
+
+**Receive requests.** `POST receive` (201) and `GET receive/:id` (200) answer:
+
+```json
+{
+  "id": "5d3c6f0e-8f2b-4a7e-9c55-2c1d7e0a9b11",
+  "method": "bolt11",
+  "amountSats": 1000,
+  "description": "tea",
+  "status": "ready",
+  "paymentRequest": "lnbc10u1...",
+  "errorCode": null,
+  "invoiceExpiresAt": "2026-12-11T13:00:00.000Z",
+  "paid": true,
+  "paidAt": "2026-12-11T12:03:10.000Z",
+  "paymentId": "0198f1c2-...",
+  "createdAt": "2026-12-11T12:00:00.000Z",
+  "updatedAt": "2026-12-11T12:00:02.000Z"
+}
+```
+
+Every field is always present. New next to the request itself:
+
+| Field              | Type            | Meaning                                                                                                                                                                                                       |
+| ------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invoiceExpiresAt` | string or null  | for `method` `bolt11` once `paymentRequest` is there: when the invoice expires (its timestamp plus its expiry, 3600 seconds without an expiry field), ISO 8601; `null` before, and for `sparkAddress`         |
+| `paid`             | boolean or null | for `bolt11`: `true` once the sync service has stored a completed incoming payment of this invoice, else `false`; `null` for `sparkAddress` (an address is not paid once; its payments are in `GET payments`) |
+| `paidAt`           | string or null  | the time of that payment as the SDK reports it, ISO 8601; `null` while not paid                                                                                                                               |
+| `paymentId`        | string or null  | the id of that payment in `GET /v1/wallet/spark/payments`; `null` while not paid                                                                                                                              |
+
+How the payment is found: the sync service stores every payment the SDK lists in `spark_payment`, and keeps of a
+Lightning payment the invoice it paid (`details.invoice`). The request is paid when the account has an incoming
+(`direction` `receive`) payment with `status` `completed` whose invoice is the request's `paymentRequest`, compared
+without letter case; of several, the earliest counts. No new column and no new grant is needed: the endpoints only read
+`spark_payment`. `paid` turns `true` with the first sync after the payment (`spark.sync` runs every 30 seconds while
+the device session is live); a payment the SDK still lists as `pending` does not count. `status` of the request stays
+`ready`: it says that the invoice exists, `paid` says that it was paid.
+
 ## Spark addresses
 
 `PUT /v1/wallet/addresses` with chain `spark` stores only a Spark address that the device can have derived. The rules

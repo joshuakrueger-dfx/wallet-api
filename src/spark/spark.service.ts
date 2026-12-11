@@ -1,3 +1,5 @@
+import { balanceFiat, BalanceFiat } from './spark-balance-fiat';
+import { receiveStatus } from './spark-receive';
 import { decodeSparkAddress } from '../addresses/spark-address';
 import { WalletErrors } from '../common/wallet-error';
 import { classifySparkDestination } from './spark-destination';
@@ -25,7 +27,14 @@ export type SparkSessionView = { live: boolean; startedAt: string; lastSeenAt: s
 
 export type SparkStateView = {
   session: SparkSessionView | null;
-  wallet: { status: string; errorCode: string | null; balanceSats: number | null; syncedAt: string | null };
+  wallet: {
+    status: string;
+    errorCode: string | null;
+    balanceSats: number | null;
+    /** The value of the balance in chf, eur and usd at the current prices; null while there is no balance. */
+    balanceFiat: BalanceFiat | null;
+    syncedAt: string | null;
+  };
 };
 
 function iso(date: Date | null): string | null {
@@ -50,7 +59,7 @@ function paymentView(row: PaymentRow) {
 }
 
 function receiveView(row: ReceiveRow) {
-  return { ...row, createdAt: iso(row.createdAt), updatedAt: iso(row.updatedAt) };
+  return { ...row, ...receiveStatus(row), createdAt: iso(row.createdAt), updatedAt: iso(row.updatedAt) };
 }
 
 function sendView(row: SendRow) {
@@ -132,7 +141,11 @@ export class SparkService {
   }
 
   async state(accountId: string): Promise<SparkStateView> {
-    const [session, wallet] = await Promise.all([this.store.session(accountId), this.store.walletState(accountId)]);
+    const [session, wallet, quotes] = await Promise.all([
+      this.store.session(accountId),
+      this.store.walletState(accountId),
+      this.store.priceQuotes(),
+    ]);
     const live =
       !!session &&
       session.endedAt === null &&
@@ -146,9 +159,10 @@ export class SparkService {
             status: wallet.status,
             errorCode: wallet.errorCode,
             balanceSats: wallet.balanceSats,
+            balanceFiat: wallet.balanceSats === null ? null : balanceFiat(wallet.balanceSats, quotes, this.now()),
             syncedAt: iso(wallet.syncedAt),
           }
-        : { status: 'idle', errorCode: null, balanceSats: null, syncedAt: null },
+        : { status: 'idle', errorCode: null, balanceSats: null, balanceFiat: null, syncedAt: null },
     };
   }
 
