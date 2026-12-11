@@ -58,5 +58,76 @@ export function readSparkNetwork(env: Readonly<Record<string, unknown>>, environ
 
 /** The Spark network of the running wallet-api process, read once when the application starts (WalletConfigModule). */
 export class SparkNetworkSetting {
-  constructor(readonly network: SparkNetwork) {}
+  constructor(
+    readonly network: SparkNetwork,
+    /** The SSP of a local Spark network (`SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`); undefined in every deployment. */
+    readonly localSspIdentityPublicKey?: string,
+  ) {}
+}
+
+/**
+ * A local Spark network: operators and a service provider (SSP) of one's own on a regtest chain, as a full-stack test
+ * runs them, instead of the hosted network the SDK knows by name. Two connection settings describe it, one per
+ * process, and both are refused at boot unless `ENVIRONMENT` is `loc` and `SPARK_NETWORK` is `regtest`:
+ *
+ * - `SPARK_CONFIG_FILE` (sync service): the file with the network's operators and SSP that the SDK is built with
+ *   (`src/sync/spark/spark-config.ts`).
+ * - `SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY` (wallet-api): the identity key of that SSP, which `GET /v1/wallet/config`
+ *   hands to the device. A device pins the SSP of each network and signs Lightning transfers only to it; it takes a
+ *   key named by the server only in a local build (`@dfx.swiss/wallet`), so this answer can never move the pin of a
+ *   deployed environment.
+ *
+ * Neither is set in `dev`, `stg` or `prd`: there the process does not start with one of them.
+ */
+export const SPARK_CONFIG_FILE_VARIABLE = 'SPARK_CONFIG_FILE';
+
+export const SPARK_LOCAL_SSP_VARIABLE = 'SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY';
+
+/** A local Spark network exists only in a local run. */
+export const SPARK_LOCAL_NETWORK_ENVIRONMENTS: readonly string[] = ['loc'];
+
+/** A compressed secp256k1 public key in lower-case hex. */
+const COMPRESSED_PUBLIC_KEY = /^0[23][0-9a-f]{64}$/;
+
+/**
+ * The value of a setting of the local Spark network: undefined when it is unset or blank. Set, it stops boot unless
+ * the environment is `loc` and the network `regtest`. The error names the variable, never its value.
+ */
+export function readSparkLocalSetting(
+  env: Readonly<Record<string, unknown>>,
+  variable: string,
+  environment: string,
+  network: SparkNetwork,
+): string | undefined {
+  const raw = env[variable];
+  const value = typeof raw === 'string' ? raw.trim() : raw;
+  if (value === undefined || value === '') {
+    return undefined;
+  }
+  if (!SPARK_LOCAL_NETWORK_ENVIRONMENTS.includes(environment)) {
+    throw new Error(`${variable} is not allowed when ENVIRONMENT is ${environment}`);
+  }
+  if (network !== 'regtest') {
+    throw new Error(`${variable} needs ${SPARK_NETWORK_VARIABLE}=regtest`);
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`${variable} must be a string`);
+  }
+  return value;
+}
+
+/**
+ * `SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`: the identity key of the local network's SSP, or undefined without one (every
+ * deployed environment). Anything but a compressed public key in lower-case hex stops boot.
+ */
+export function readSparkLocalSsp(
+  env: Readonly<Record<string, unknown>>,
+  environment: string,
+  network: SparkNetwork,
+): string | undefined {
+  const value = readSparkLocalSetting(env, SPARK_LOCAL_SSP_VARIABLE, environment, network);
+  if (value !== undefined && !COMPRESSED_PUBLIC_KEY.test(value)) {
+    throw new Error(`${SPARK_LOCAL_SSP_VARIABLE} must be a compressed public key in lower-case hex`);
+  }
+  return value;
 }

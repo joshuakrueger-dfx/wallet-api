@@ -1,5 +1,5 @@
 import { Controller, Get } from '@nestjs/common';
-import { ApiOkResponse, ApiProperty, ApiTags } from '@nestjs/swagger';
+import { ApiOkResponse, ApiProperty, ApiPropertyOptional, ApiTags } from '@nestjs/swagger';
 import { SPARK_NETWORKS, SparkNetwork, SparkNetworkSetting } from '../spark/spark-network';
 import { WalletConfigResponse, WalletFamilies } from './wallet-families';
 import { WalletFeature, WalletFeatures } from './wallet-features';
@@ -66,7 +66,16 @@ class WalletFeaturesDto {
 export type WalletConfigAnswer = WalletConfigResponse & {
   features: Record<WalletFeature, boolean>;
   sparkNetwork: SparkNetwork;
+  sparkLocalSsp?: SparkLocalSspDto;
 };
+
+class SparkLocalSspDto {
+  @ApiProperty({
+    description: 'Identity public key of the SSP of the local Spark network, compressed, in lower-case hex',
+    example: '02a0c5b7e0b4a3f1d2c9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6',
+  })
+  identityPublicKey: string;
+}
 
 class WalletConfigDto implements WalletConfigAnswer {
   @ApiProperty({ type: WalletFamiliesDto })
@@ -83,6 +92,14 @@ class WalletConfigDto implements WalletConfigAnswer {
     example: 'mainnet',
   })
   sparkNetwork: SparkNetwork;
+
+  @ApiPropertyOptional({
+    type: SparkLocalSspDto,
+    description:
+      'Only in a local run (ENVIRONMENT loc) on a Spark network of its own: the SSP of that network. Absent in every ' +
+      'deployed environment; a device accepts it only in a local build and keeps its pinned SSP otherwise.',
+  })
+  sparkLocalSsp?: SparkLocalSspDto;
 }
 
 @ApiTags('config')
@@ -99,10 +116,12 @@ export class WalletConfigController {
   @Get()
   @ApiOkResponse({ type: WalletConfigDto })
   get(): WalletConfigAnswer {
+    const localSsp = this.spark.localSspIdentityPublicKey;
     return {
       ...this.families.toResponse(),
       features: this.features.toResponse(),
       sparkNetwork: this.spark.network,
+      ...(localSsp === undefined ? {} : { sparkLocalSsp: { identityPublicKey: localSsp } }),
     };
   }
 }

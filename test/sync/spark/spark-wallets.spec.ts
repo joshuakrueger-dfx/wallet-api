@@ -34,6 +34,7 @@ const CONFIG: Extract<SparkSyncConfig, { enabled: true }> = {
   enabled: true,
   network: 'mainnet',
   apiKey: 'breez-key',
+  localSparkConfig: undefined,
   storage: { kind: 'postgres', url: 'postgres://spark@db/spark' },
   sessionLiveSeconds: 60,
   sessionIntervalMs: 5000,
@@ -116,7 +117,7 @@ function setup(
     storage?: typeof CONFIG.storage;
     maxParallelOpens?: number;
     maxOpenWallets?: number;
-    network?: { network: typeof CONFIG.network; apiKey: string | undefined };
+    network?: { network: typeof CONFIG.network; apiKey: string | undefined; localSparkConfig?: string };
   } = {},
 ) {
   const sdks = new Map<string, FakeSdk>([
@@ -149,6 +150,7 @@ function setup(
       configs.push(config);
       return config;
     }),
+    parseSparkConfig: jest.fn((json: string) => ({ parsed: json })),
     defaultPostgresStorageConfig: jest.fn((url: string) => ({ connectionString: url })),
     postgresStorage: jest.fn((config: unknown) => ({ postgres: config })),
     SdkBuilder: {
@@ -324,6 +326,29 @@ describe('SparkWallets sessions', () => {
     expect(module.defaultServerConfig).toHaveBeenCalledWith('regtest');
     expect(configs[0]).toEqual({ network: 'regtest', useDefaultExternalInputParsers: false, externalInputParsers: [] });
     expect(wallets.openAccounts).toEqual([A]);
+  });
+
+  it('builds the SDK for a local Spark network with the operators and SSP of its config, and for no other', async () => {
+    const localSparkConfig = '{"threshold":2}';
+    const local = setup({ network: { network: 'regtest', apiKey: undefined, localSparkConfig } });
+    await local.wallets.reconcile();
+    await local.wallets.idle();
+    expect(local.module.parseSparkConfig.mock.calls).toEqual([[localSparkConfig]]);
+    expect(local.configs[0]).toEqual({
+      network: 'regtest',
+      sparkConfig: { parsed: localSparkConfig },
+      useDefaultExternalInputParsers: false,
+      externalInputParsers: [],
+    });
+    expect(local.wallets.openAccounts).toEqual([A]);
+    // Without the setting the SDK keeps the network it knows by name: nothing is parsed, no config is set.
+    for (const network of [undefined, { network: 'regtest' as const, apiKey: undefined }]) {
+      const hosted = setup({ network });
+      await hosted.wallets.reconcile();
+      await hosted.wallets.idle();
+      expect(hosted.module.parseSparkConfig).not.toHaveBeenCalled();
+      expect(hosted.configs[0]).not.toHaveProperty('sparkConfig');
+    }
   });
 
   // Regression (wallet-api:spark:identity-binding-without-proof-of-possession): a second live session on an identity,

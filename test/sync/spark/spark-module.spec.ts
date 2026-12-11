@@ -71,6 +71,7 @@ describe('Spark module of the sync service', () => {
       const built: { chain: { tipHeight(): Promise<number> } }[] = [];
       const sdkModule = {
         defaultServerConfig: (network: string) => ({ network }),
+        parseSparkConfig: (json: string) => json,
         SdkBuilder: {
           newWithSigner: () => {
             const builder = {

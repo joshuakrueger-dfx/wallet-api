@@ -9,6 +9,8 @@ export type SparkSdkBuild = {
   /** The Spark network of the deployment (`SPARK_NETWORK`): `mainnet`, or `regtest`, which needs no key. */
   network: string;
   apiKey?: string;
+  /** The operators and SSP of a local Spark network (`SPARK_CONFIG_FILE`); undefined on a network the SDK knows. */
+  localSparkConfig?: string;
   storage: EnabledConfig['storage'];
   chain: SdkChainService;
   identityPublicKey: string;
@@ -32,6 +34,12 @@ export async function buildSparkSdk(module: SdkModule, build: SparkSdkBuild): Pr
   }
   // Only Spark addresses and BOLT11 invoices reach the SDK (wallet-api refuses the rest); no parser of the SDK may
   // ask a third-party server about an input.
+  if (build.localSparkConfig !== undefined) {
+    // A local network (loc only, `readSparkSyncConfig`): its own operators and SSP instead of those of the SDK's
+    // preset. Everything else stays as on the hosted networks: server mode, the proxy signers, the sync service's
+    // chain service, no parser, no LNURL server.
+    config.sparkConfig = module.parseSparkConfig(build.localSparkConfig);
+  }
   config.useDefaultExternalInputParsers = false;
   config.externalInputParsers = [];
   let builder = module.SdkBuilder.newWithSigner(config, build.signers.breez, build.signers.spark)

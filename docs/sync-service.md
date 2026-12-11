@@ -575,6 +575,16 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
   feature switch, and wallet-api reads the same variable for its address and destination checks
   (`src/spark/spark-network.ts`; README.md, "Optional variables"): both processes must be given the same value. Every
   hosted production setup stays on mainnet.
+- **A local Spark network.** A full-stack test runs operators and an SSP of its own on a regtest chain instead of the
+  hosted regtest. `SPARK_CONFIG_FILE` names the file that describes that network to the SDK (the JSON its
+  `parseSparkConfig` reads: the operators, the threshold, the SSP and its identity key); the SDK is then built with
+  it (`config.sparkConfig`) and with nothing else changed: server mode, the proxy signers, the chain service of the
+  sync service, no parser, no LNURL server. The variable is allowed only when `ENVIRONMENT` is `loc` and
+  `SPARK_NETWORK` is `regtest`: on `dev`, `stg`, and `prd`, and with mainnet, it stops the sync service at boot, also
+  while the spark family is off. The file is read once at boot, while the family is on; it must be a JSON object of at
+  most 65536 bytes, and what it says is checked by the SDK when the first wallet opens. wallet-api does not read it:
+  it is given the SSP's identity key alone (`SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`, README.md, "Optional variables"),
+  under the same rule, and hands it to the device. No deployed environment sets either variable.
 - **SDK.** Breez SDK Spark `0.28.3` (Node build) in server mode (`defaultServerConfig`, no background work), built for
   the network of `SPARK_NETWORK`. One instance per wallet whose device holds a live session (`spark_session`, seen
   within the 60 s that the endpoints use as well, `src/spark/spark-session.ts`); it is closed when the session ends, once its current
@@ -669,6 +679,7 @@ environment is on (`src/config/environments/<env>.ts`; off everywhere today). Th
 | Variable                           | Required                     | Meaning                                                                                                                                                            |
 | ---------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `SPARK_NETWORK`                    | no                           | `mainnet` (default) or `regtest`; `regtest` only on `stg`, `dev`, and `loc`; checked also while spark is off; wallet-api reads the same variable                   |
+| `SPARK_CONFIG_FILE`                | no                           | only on `loc` with `SPARK_NETWORK=regtest`: the file with the operators and the SSP of a local Spark network; anywhere else it stops boot, also while spark is off |
 | `SPARK_BREEZ_API_KEY`              | when spark is on, on mainnet | Breez API key; only the sync service reads it, and not on regtest                                                                                                  |
 | `SPARK_STORAGE`                    | when spark is on             | `postgres://` URL of the SDK's own database, or a directory                                                                                                        |
 | `SPARK_MAX_PARALLEL_OPENS`         | no                           | wallets that may build their instance at the same time, 4 (1 to 32)                                                                                                |

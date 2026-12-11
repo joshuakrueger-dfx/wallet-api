@@ -106,6 +106,14 @@ Optional variables:
   addresses and invoices of this network: `spark1...` and `lnbc...` on mainnet, `sparkrt1...` and `lnbcrt...` on
   regtest (sections "Spark" and "Spark addresses"). The client learns it from `GET /v1/wallet/config`
   (`sparkNetwork`).
+- `SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`: only for a local Spark network, that is operators and a service provider
+  (SSP) of one's own on a regtest chain, as a full-stack test runs them: the identity key of that SSP, a compressed
+  public key in lower-case hex. `GET /v1/wallet/config` then names it (`sparkLocalSsp`), because a device pins the SSP
+  of each network and signs Lightning transfers only to it; a device takes a key the server names only in a local
+  build (`@dfx.swiss/wallet`). The variable is allowed only when `ENVIRONMENT` is `loc` and `SPARK_NETWORK` is
+  `regtest`: set on `dev`, `stg`, or `prd`, or with mainnet, or to anything but such a key, it stops boot. No deployed
+  environment sets it. The sync service is given the network itself in `SPARK_CONFIG_FILE`, under the same rule
+  ([docs/sync-service.md](docs/sync-service.md), Spark).
 
 wallet-api does not read `WALLET_PRICE_URL`, `WALLET_PRICE_HOSTS`, `WALLET_PRICE_PROXY_ORIGIN`, or
 `WALLET_PRICE_HISTORY_URL`: since step 4 of the sync migration the sync service reads them and fills `price_quote` and
@@ -142,7 +150,10 @@ Wallet API decides which chain families the passkey wallet offers. The app shows
 Every family is always present, as `true` (offered) or `false` (not offered), and so is every feature switch of
 `walletFeatures` (section "Features"). `sparkNetwork` is always present as well, also while `spark` is off: `mainnet`
 or `regtest`, the value of `SPARK_NETWORK` ("Optional variables"). It is no switch; the device's Spark signer derives
-its keys for this network and accepts only its addresses and invoices. There is no other field.
+its keys for this network and accepts only its addresses and invoices. One more field exists only in a local run
+(`ENVIRONMENT` `loc`) on a Spark network of its own: `sparkLocalSsp`, `{ "identityPublicKey": string }`, the SSP of
+that network (`SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`, "Optional variables"). No deployed environment answers it, and
+there is no other field.
 
 The switches are not environment variables. Each environment has its own file in this repository,
 `src/config/environments/<env>.ts`, selected by `ENVIRONMENT`. The process reads the file at boot. Every file must

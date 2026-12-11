@@ -1,6 +1,13 @@
 import { WalletEnvironment } from '../../config/environment';
 import { readWalletFamilies } from '../../config/wallet-families';
-import { SPARK_NETWORK_PARAMETERS, SparkNetwork, readSparkNetwork } from '../../spark/spark-network';
+import { readFileSync } from 'node:fs';
+import {
+  SPARK_CONFIG_FILE_VARIABLE,
+  SPARK_NETWORK_PARAMETERS,
+  SparkNetwork,
+  readSparkLocalSetting,
+  readSparkNetwork,
+} from '../../spark/spark-network';
 import { SPARK_SESSION_LIVE_SECONDS } from '../../spark/spark-session';
 import { Env, integerVariable, requireVariable } from '../config';
 
@@ -20,6 +27,11 @@ export type SparkSyncConfig =
        * Breez API key; read only by the sync service, never by wallet-api or a client. Mainnet only: regtest takes none.
        */
       apiKey: string | undefined;
+      /**
+       * The operators and the SSP of a local Spark network, as the SDK's `parseSparkConfig` reads them: the content of
+       * `SPARK_CONFIG_FILE`. Undefined in every deployment, where the SDK uses the network it knows by name.
+       */
+      localSparkConfig: string | undefined;
       /**
        * Where the SDK keeps its state: a `postgres://` URL (SDK's Postgres storage) or a directory. The SDK stores the
        * preimages of Lightning payments there, so it must be a database of its own (see `readSparkSyncConfig`).
@@ -73,13 +85,48 @@ function assertOwnStorage(env: Env, storage: string): void {
   }
 }
 
+/** The largest `SPARK_CONFIG_FILE` that is read: a config names a few operators and one SSP. */
+export const SPARK_CONFIG_FILE_MAX_BYTES = 65_536;
+
+/**
+ * The content of `SPARK_CONFIG_FILE`, or undefined without the variable. The file must be a JSON object of at most
+ * `SPARK_CONFIG_FILE_MAX_BYTES`; the SDK checks what it says when the first wallet opens. Errors name the variable,
+ * never the path or the content.
+ */
+function readLocalSparkConfig(path: string | undefined, readFile: (path: string) => string): string | undefined {
+  if (path === undefined) {
+    return undefined;
+  }
+  let text: string;
+  try {
+    text = readFile(path);
+  } catch {
+    throw new Error(`${SPARK_CONFIG_FILE_VARIABLE} cannot be read`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = text.length > SPARK_CONFIG_FILE_MAX_BYTES ? undefined : JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(
+      `${SPARK_CONFIG_FILE_VARIABLE} must name a JSON object of at most ${SPARK_CONFIG_FILE_MAX_BYTES} bytes`,
+    );
+  }
+  return text;
+}
+
 export function readSparkSyncConfig(
   env: Env,
   environment: WalletEnvironment,
   sparkEnabled: (environment: WalletEnvironment) => boolean = (name) => readWalletFamilies(name).spark,
+  readFile: (path: string) => string = (path) => readFileSync(path, 'utf8'),
 ): SparkSyncConfig {
   // Read also while the family is off, so a wrong network stops boot in every deployment, as it does in wallet-api.
   const network = readSparkNetwork(env, environment);
+  // Checked also while the family is off: a local Spark network anywhere but on loc with regtest stops boot.
+  const configFile = readSparkLocalSetting(env, SPARK_CONFIG_FILE_VARIABLE, environment, network);
   if (!sparkEnabled(environment)) {
     return { enabled: false };
   }
@@ -95,6 +142,7 @@ export function readSparkSyncConfig(
     enabled: true,
     network,
     apiKey,
+    localSparkConfig: readLocalSparkConfig(configFile, readFile),
     storage: /^postgres(ql)?:\/\//.test(storage)
       ? { kind: 'postgres', url: storage }
       : { kind: 'directory', path: storage },

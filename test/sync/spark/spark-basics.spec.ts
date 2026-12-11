@@ -1,8 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodeSparkValue, encodeSparkValue } from '../../../src/sync/spark/spark-codec';
 import { SPARK_SESSION_LIVE_SECONDS } from '../../../src/spark/spark-session';
-import { postgresDatabaseKey, readSparkSyncConfig } from '../../../src/sync/spark/spark-config';
+import {
+  SPARK_CONFIG_FILE_MAX_BYTES,
+  postgresDatabaseKey,
+  readSparkSyncConfig,
+} from '../../../src/sync/spark/spark-config';
 import { SparkSdkLoader, importSparkSdk } from '../../../src/sync/spark/sdk-port';
 
 describe('Spark codec (wire format shared with the device)', () => {
@@ -185,9 +190,102 @@ describe('Spark sync configuration', () => {
   });
 });
 
+describe('Spark sync configuration of a local Spark network', () => {
+  const on = () => true;
+  const CONFIG = '{"coordinator_identifier":"1","threshold":2,"signing_operators":[]}';
+  const local = {
+    SPARK_NETWORK: 'regtest',
+    SPARK_STORAGE: '/var/spark',
+    SPARK_CONFIG_FILE: ' /run/spark-config.json ',
+  };
+
+  it('has none unless SPARK_CONFIG_FILE is set', () => {
+    const readFile = jest.fn();
+    const config = readSparkSyncConfig({ SPARK_NETWORK: 'regtest', SPARK_STORAGE: '/var/spark' }, 'loc', on, readFile);
+    expect(config).toMatchObject({ enabled: true, network: 'regtest', localSparkConfig: undefined });
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('reads the file once on loc with regtest and hands its text to the SDK build', () => {
+    const readFile = jest.fn(() => CONFIG);
+    expect(readSparkSyncConfig(local, 'loc', on, readFile)).toMatchObject({
+      enabled: true,
+      network: 'regtest',
+      apiKey: undefined,
+      localSparkConfig: CONFIG,
+    });
+    expect(readFile.mock.calls).toEqual([['/run/spark-config.json']]);
+  });
+
+  it('reads a real file by default', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'spark-config-'));
+    const file = join(directory, 'spark-config.json');
+    writeFileSync(file, CONFIG);
+    try {
+      expect(readSparkSyncConfig({ ...local, SPARK_CONFIG_FILE: file }, 'loc', on)).toMatchObject({
+        localSparkConfig: CONFIG,
+      });
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+
+  it.each(['dev', 'stg', 'prd'] as const)('stops boot on %s, also while the spark family is off', (environment) => {
+    const readFile = jest.fn(() => CONFIG);
+    const network = environment === 'prd' ? {} : { SPARK_NETWORK: 'regtest' };
+    const env = {
+      ...network,
+      SPARK_BREEZ_API_KEY: 'key',
+      SPARK_STORAGE: '/var/spark',
+      SPARK_CONFIG_FILE: '/run/c.json',
+    };
+    const message = `SPARK_CONFIG_FILE is not allowed when ENVIRONMENT is ${environment}`;
+    expect(() => readSparkSyncConfig(env, environment, on, readFile)).toThrow(new Error(message));
+    expect(() => readSparkSyncConfig(env, environment, () => false, readFile)).toThrow(new Error(message));
+    expect(() => readSparkSyncConfig(env, environment)).toThrow(new Error(message));
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('stops boot on loc with mainnet, also while the spark family is off', () => {
+    const env = { SPARK_BREEZ_API_KEY: 'key', SPARK_STORAGE: '/var/spark', SPARK_CONFIG_FILE: '/run/c.json' };
+    expect(() => readSparkSyncConfig(env, 'loc', on)).toThrow(
+      new Error('SPARK_CONFIG_FILE needs SPARK_NETWORK=regtest'),
+    );
+    expect(() => readSparkSyncConfig(env, 'loc')).toThrow(new Error('SPARK_CONFIG_FILE needs SPARK_NETWORK=regtest'));
+  });
+
+  it('does not read the file while the spark family is off', () => {
+    const readFile = jest.fn(() => CONFIG);
+    expect(readSparkSyncConfig(local, 'loc', () => false, readFile)).toEqual({ enabled: false });
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('stops boot for a file it cannot read, and names neither the path nor the cause', () => {
+    const readFile = jest.fn(() => {
+      throw new Error('ENOENT: /run/spark-config.json');
+    });
+    expect(() => readSparkSyncConfig(local, 'loc', on, readFile)).toThrow(
+      new Error('SPARK_CONFIG_FILE cannot be read'),
+    );
+  });
+
+  it.each([
+    ['text that is no JSON', '{'],
+    ['a JSON array', '[]'],
+    ['a JSON string', '"spark"'],
+    ['null', 'null'],
+    ['a file above the size limit', `{"padding":"${'x'.repeat(SPARK_CONFIG_FILE_MAX_BYTES)}"}`],
+  ])('stops boot for %s, and names no content', (_label, text) => {
+    expect(() => readSparkSyncConfig(local, 'loc', on, () => text)).toThrow(
+      new Error('SPARK_CONFIG_FILE must name a JSON object of at most 65536 bytes'),
+    );
+  });
+});
+
 describe('Spark SDK loader', () => {
   const module = {
     defaultServerConfig: jest.fn(),
+    parseSparkConfig: jest.fn(),
     postgresStorage: jest.fn(),
     SdkBuilder: { newWithSigner: jest.fn() },
   };
@@ -203,6 +301,7 @@ describe('Spark SDK loader', () => {
 
   it.each([
     ['no server config', { ...module, defaultServerConfig: undefined }],
+    ['no reader of a Spark config', { ...module, parseSparkConfig: undefined }],
     ['no Postgres storage', { ...module, postgresStorage: undefined }],
     ['no builder', { ...module, SdkBuilder: undefined }],
   ])('refuses a module with %s and tries again later', async (_label, bad) => {
@@ -230,9 +329,14 @@ describe('Spark SDK loader', () => {
   // 0.28.3 is the first version whose remote-signer instances keep their state under their own identity in a shared
   // storage (see buildSparkSdk); test/sync/spark/spark-sdk-tenant.db-spec.ts checks that behaviour itself.
   it('loads the real Node build of the SDK, pinned to 0.28.3, only when asked', async () => {
-    const sdk = (await importSparkSdk()) as { SdkBuilder: { newWithSigner: unknown }; defaultServerConfig: unknown };
+    const sdk = (await importSparkSdk()) as {
+      SdkBuilder: { newWithSigner: unknown };
+      defaultServerConfig: unknown;
+      parseSparkConfig: unknown;
+    };
     expect(typeof sdk.SdkBuilder.newWithSigner).toBe('function');
     expect(typeof sdk.defaultServerConfig).toBe('function');
+    expect(typeof sdk.parseSparkConfig).toBe('function');
     const installed = JSON.parse(
       readFileSync(join(__dirname, '../../../node_modules/@breeztech/breez-sdk-spark/package.json'), 'utf8'),
     ) as { version: string };

@@ -396,6 +396,7 @@ export class SparkWallets {
       sdk = await buildSparkSdk(module, {
         network: this.deps.config.network,
         apiKey: this.deps.config.apiKey,
+        localSparkConfig: this.deps.config.localSparkConfig,
         storage: this.deps.config.storage,
         chain: this.deps.chain,
         identityPublicKey,

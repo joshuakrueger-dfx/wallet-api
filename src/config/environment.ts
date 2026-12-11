@@ -1,4 +1,4 @@
-import { SparkNetwork, readSparkNetwork } from '../spark/spark-network';
+import { SparkNetwork, readSparkLocalSsp, readSparkNetwork } from '../spark/spark-network';
 import { WalletFamilySwitches, readWalletFamilies } from './wallet-families';
 import { readWalletFeatures } from './wallet-features';
 import { readWalletLookups } from './wallet-lookups';
@@ -42,6 +42,7 @@ export function readWalletRuntimeConfig(env: NodeJS.ProcessEnv = process.env): W
   readWalletLookups(environment);
   readWalletFeatures(environment);
   const sparkNetwork = readSparkNetwork(env, environment);
+  readSparkLocalSsp(env, environment, sparkNetwork);
   return { environment, databaseUrl, sessionSecret, port: parsedPort, walletFamilies, sparkNetwork };
 }
 
@@ -54,7 +55,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   readWalletFamilies(environment);
   readWalletLookups(environment);
   readWalletFeatures(environment);
-  readSparkNetwork(config, environment);
+  readSparkLocalSsp(config, environment, readSparkNetwork(config, environment));
   if (typeof config.DATABASE_URL !== 'string' || config.DATABASE_URL.length === 0) {
     throw new Error('DATABASE_URL is required');
   }
