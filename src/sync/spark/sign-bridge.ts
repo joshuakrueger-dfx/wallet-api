@@ -326,6 +326,15 @@ export const LNURL_MESSAGE_REFUSAL = 'lnurl-message';
 /** How many claim signing payloads of one wallet wait for their `signMessage`; the oldest is dropped first. */
 export const MAX_OPEN_CLAIM_PAYLOADS = 16;
 
+/**
+ * The jobs in which the sync service claims a transfer: a sync (`claim`) and a send, whose leaf swap ends with the
+ * claim of the leaves that come back. Only a `prepareClaim` of one of them opens a claim signing payload.
+ */
+export const CLAIM_JOBS: ReadonlySet<SparkJob> = new Set<SparkJob>(['claim', 'send']);
+
+/** The one message a wallet may still have signed for a claim: its bytes (hex) and the job that prepared the claim. */
+type OpenClaim = { payload: string; job: SignJob };
+
 /** The prefix Breez reserves for the messages its LNURL server verifies (`breez-lnurl:v2`, then the action). */
 const LNURL_MESSAGE_PREFIX = Buffer.from('breez-lnurl:');
 
@@ -445,8 +454,25 @@ export function proxySigners(
   job: () => SignJob,
 ): { breez: SdkSignerObject; spark: SdkSignerObject } {
   const leafKeys = new Map<unknown, unknown>();
-  // The claim signing payloads (hex) this wallet's `prepareClaim` answers allow a `signMessage` for, each once.
-  const claimPayloads = new Set<string>();
+  // The claim signing payload each of this wallet's transfers may still have signed, by transfer id: the message the
+  // proxy built itself from the newest `prepareClaim` request of that transfer and the device's answer to it, with the
+  // job that prepared it. A transfer has at most one; it is forwarded once (`takeClaim`).
+  const openClaims = new Map<string, OpenClaim>();
+  // True, and the message is used up, only when `message` is byte for byte the open payload of a transfer and `current`
+  // is the job that prepared that claim. Anything else changes nothing: no other message uses a payload up.
+  const takeClaim = (message: Buffer, current: SignJob): boolean => {
+    const hex = message.toString('hex');
+    for (const [transferId, open] of openClaims) {
+      if (open.payload === hex) {
+        if (open.job.job !== current.job || open.job.jobRef !== current.jobRef) {
+          return false;
+        }
+        openClaims.delete(transferId);
+        return true;
+      }
+    }
+    return false;
+  };
   const jobOf = (method: string) => (method === LOGIN_METHOD ? SESSION_JOB : job());
   const spark: SdkSignerObject = {
     isRemote: () => true,
@@ -499,18 +525,25 @@ export function proxySigners(
           throw new SignRefusedError(LNURL_MESSAGE_REFUSAL);
         }
       }
-      // Checked above: the bytes of a `signMessage` are bytes. Exactly one kind is forwarded, once: the signing payload
-      // of a claim package whose `prepareClaim` the device answered through this proxy (`claimPayloads`).
-      if (method === 'signMessage' && !claimPayloads.delete((signerBytes(args[0]) as Buffer).toString('hex'))) {
+      const current = jobOf(method);
+      // Checked above: the bytes of a `signMessage` are bytes. Exactly one message is forwarded, once per claim: the
+      // signing payload the proxy built itself from the `prepareClaim` request of a transfer and the device's answer
+      // to it, whole and unchanged, in the job that prepared that claim (`openClaims`, docs/spark-spike.md, 6.2).
+      if (method === 'signMessage' && !takeClaim(signerBytes(args[0]) as Buffer, current)) {
         throw new SignRefusedError(SIGN_MESSAGE_REFUSAL);
       }
-      const answer = await bridge.call(accountId, jobOf(method), 'spark', method, args);
-      if (method === 'prepareClaim') {
+      const claimed = method === 'prepareClaim' ? (Object(args[0]) as { transferId?: unknown }).transferId : undefined;
+      if (typeof claimed === 'string') {
+        // A claim that is prepared again starts over: the message of its earlier attempt is no longer signed.
+        openClaims.delete(claimed);
+      }
+      const answer = await bridge.call(accountId, current, 'spark', method, args);
+      if (typeof claimed === 'string' && CLAIM_JOBS.has(current.job)) {
         const payload = claimSigningPayload(args[0], answer);
         if (payload) {
-          claimPayloads.add(payload.toString('hex'));
-          if (claimPayloads.size > MAX_OPEN_CLAIM_PAYLOADS) {
-            claimPayloads.delete(claimPayloads.values().next().value as string);
+          openClaims.set(claimed, { payload: payload.toString('hex'), job: current });
+          if (openClaims.size > MAX_OPEN_CLAIM_PAYLOADS) {
+            openClaims.delete(openClaims.keys().next().value as string);
           }
         }
       }
