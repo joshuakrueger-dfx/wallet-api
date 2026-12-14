@@ -43,8 +43,19 @@ export class DestinationDto {
   @ApiPropertyOptional({ description: 'For a Bitcoin address: the blockchain id of the Bitcoin routes.' })
   blockchain?: string;
 
-  @ApiPropertyOptional({ description: 'The amount the destination asks for, in sats.' })
+  @ApiPropertyOptional({ description: 'The amount to pay, in sats.' })
   amountSats?: number;
+
+  @ApiPropertyOptional({
+    enum: ['invoice', 'uri'],
+    description: 'Where amountSats comes from: the BOLT11 invoice, or the amount of a BIP-21 URI. Present with it.',
+  })
+  amountSource?: string;
+
+  @ApiPropertyOptional({
+    description: 'The amount of a BIP-21 URI, in sats, when its lightning invoice carries another amount.',
+  })
+  uriAmountSats?: number;
 
   @ApiPropertyOptional({ description: 'For an invoice: when it expires, ISO 8601.' })
   expiresAt?: string;

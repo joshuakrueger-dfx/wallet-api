@@ -130,6 +130,7 @@ describe('POST /v1/wallet/destination', () => {
         family: 'spark',
         normalized: invoice,
         amountSats: 250_000,
+        amountSource: 'invoice',
         expiresAt: new Date((timestamp + 3600) * 1000).toISOString(),
       });
       // The clock is the service's parameter; an example of the specification expired in 2017.
@@ -183,6 +184,7 @@ describe('POST /v1/wallet/destination', () => {
         normalized: ADDRESS,
         blockchain: 'Bitcoin',
         amountSats: 100_000,
+        amountSource: 'uri',
       });
     } finally {
       await app.close();

@@ -18,8 +18,19 @@ export type DestinationAnswer = {
   normalized: string;
   /** For a Bitcoin address: the blockchain id of the Bitcoin routes it is valid on. */
   blockchain?: string;
-  /** The amount the destination asks for, in sats; absent when it names none. */
+  /** The amount to pay, in sats; absent when neither the destination nor a BIP-21 URI around it names one. */
   amountSats?: number;
+  /**
+   * Where `amountSats` comes from, present exactly when it is: `invoice` for the amount a BOLT11 invoice carries (what
+   * Lightning pays, whatever is sent with it), `uri` for the `amount` of a BIP-21 URI (the amount of its address, or
+   * of its `lightning` destination when that names none; the client then sends it with the payment).
+   */
+  amountSource?: 'invoice' | 'uri';
+  /**
+   * The `amount` of a BIP-21 URI, in sats, when its `lightning` invoice carries another amount: the invoice's amount
+   * is `amountSats`, and the URI's is answered here instead of being dropped.
+   */
+  uriAmountSats?: number;
   /** For an invoice: when it expires, ISO 8601. */
   expiresAt?: string;
 };
@@ -68,7 +79,7 @@ function sparkAnswer(input: SparkInput, context: DestinationContext): Destinatio
     kind: 'bolt11',
     family: 'spark',
     normalized: input.destination,
-    ...(amountSats !== null ? { amountSats } : {}),
+    ...(amountSats !== null ? { amountSats, amountSource: 'invoice' as const } : {}),
     expiresAt: expiresAt.toISOString(),
   };
 }
@@ -89,7 +100,7 @@ function bitcoinAnswer(text: string, amountSats: number | null, context: Destina
     family: 'bitcoin',
     normalized: decoded.address,
     blockchain: context.network.blockchain,
-    ...(amountSats !== null ? { amountSats } : {}),
+    ...(amountSats !== null ? { amountSats, amountSource: 'uri' as const } : {}),
   };
 }
 
@@ -106,6 +117,20 @@ function plainAnswer(text: string, amountSats: number | null, context: Destinati
 }
 
 /**
+ * The answer for the `lightning` destination of a BIP-21 URI with the URI's `amount`: a destination without an amount
+ * of its own (an invoice without one, a Spark address) takes it, marked `uri`; an invoice with its own amount keeps
+ * it, and a URI amount that differs is answered next to it as `uriAmountSats`.
+ */
+function withUriAmount(answer: DestinationAnswer, uriAmountSats: number | null): DestinationAnswer {
+  if (uriAmountSats === null || answer.amountSats === uriAmountSats) {
+    return answer;
+  }
+  return answer.amountSats === undefined
+    ? { ...answer, amountSats: uriAmountSats, amountSource: 'uri' }
+    : { ...answer, uriAmountSats };
+}
+
+/**
  * Classifies `input` (surrounding white space is dropped). Throws 400 `DestinationUnrecognized` for text that is none
  * of the known destinations, 400 `DestinationUnsupported` for one the wallet knows but does not offer (an LNURL, a
  * Lightning address, a destination of a family that is off, a BIP-21 URI with a `req-` parameter), 400
@@ -114,6 +139,7 @@ function plainAnswer(text: string, amountSats: number | null, context: Destinati
  *
  * A BIP-21 URI answers its `lightning` invoice when the spark family is on and a send can still pay that invoice
  * (Lightning first), otherwise its address with the URI's amount; without an address, what its `lightning` value is.
+ * The URI's amount goes with the Lightning answer as `withUriAmount` says.
  */
 export function classifyDestination(input: string, context: DestinationContext): DestinationAnswer {
   const text = input.trim();
@@ -129,10 +155,10 @@ export function classifyDestination(input: string, context: DestinationContext):
   }
   const lightning = uri.lightning === null ? undefined : readSparkInput(uri.lightning);
   if (lightning && context.families.spark && isPayableInvoice(lightning, context.now)) {
-    return sparkAnswer(lightning, context);
+    return withUriAmount(sparkAnswer(lightning, context), uri.amountSats);
   }
   if (uri.address === '' && uri.lightning !== null) {
-    return plainAnswer(uri.lightning, null, context);
+    return withUriAmount(plainAnswer(uri.lightning, null, context), uri.amountSats);
   }
   return bitcoinAnswer(uri.address, uri.amountSats, context);
 }
