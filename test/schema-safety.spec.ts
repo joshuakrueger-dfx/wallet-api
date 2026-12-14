@@ -30,6 +30,7 @@ const migrations = [
   'src/migrations/1799120000000-PortfolioFiatHolding.ts',
   'src/migrations/1799130000000-HistoryPayoutKind.ts',
   'src/migrations/1799140000000-SessionReloadSecret.ts',
+  'src/migrations/1799170000000-SparkSendRenew.ts',
 ];
 const files = [
   ...migrations,

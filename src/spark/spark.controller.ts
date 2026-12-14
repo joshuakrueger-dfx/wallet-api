@@ -138,6 +138,12 @@ export class SparkController {
     return this.spark.signSend(request.walletAccountId as string, id, dto.signature);
   }
 
+  /** No body: the send goes back to be prepared again as it was requested. */
+  @Post('send/:id/renew')
+  renewSend(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.spark.renewSend(request.walletAccountId as string, id);
+  }
+
   @Post('send/:id/refusal')
   refuseSend(
     @Req() request: AuthenticatedRequest,

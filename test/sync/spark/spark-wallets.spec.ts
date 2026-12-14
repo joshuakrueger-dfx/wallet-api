@@ -1500,6 +1500,45 @@ describe('SparkWallets jobs', () => {
     expect(store.upsertPayments).toHaveBeenCalledTimes(2);
   });
 
+  it('prepares a renewed send again and publishes only the package the device signed after the renewal', async () => {
+    const { wallets, store, sdk } = await opened();
+    const unsigned = (transferId: string) => ({ type: 'transfer', prepareTransfer: { transferId } });
+    // The first package: prepared, held by the wallet, never signed.
+    store.openSends.mockResolvedValue([requested('s1', 'lnbc1', null)]);
+    sdk.buildUnsignedTransferPackage.mockResolvedValueOnce(unsigned('t1'));
+    await wallets.requests();
+    await wallets.idle();
+    // The device renewed the send: it is requested again, and its old package no longer pending.
+    store.pendingPackages.mockResolvedValueOnce(new Set());
+    sdk.buildUnsignedTransferPackage.mockResolvedValueOnce(unsigned('t2'));
+    await wallets.requests();
+    await wallets.idle();
+    expect(store.pendingPackages).toHaveBeenLastCalledWith(['s1']);
+    expect(store.prepareSend.mock.calls.map(([id, prepared]) => [id, prepared.paymentId])).toEqual([
+      ['s1', 't1'],
+      ['s1', 't2'],
+    ]);
+    // Nothing was published for either package so far: no signature, no claim.
+    expect(store.claimPublish).not.toHaveBeenCalled();
+    expect(sdk.publishSignedTransferPackage).not.toHaveBeenCalled();
+
+    // The device signs the second package; the send carries that package and its signature.
+    const signedRenewed = { ...signed('s1'), package: unsigned('t2') };
+    store.openSends.mockResolvedValue([signedRenewed]);
+    await wallets.requests();
+    await wallets.idle();
+    expect(store.claimPublish.mock.calls).toEqual([['s1']]);
+    expect(sdk.publishSignedTransferPackage.mock.calls).toEqual([
+      [{ signedPackage: { unsigned: unsigned('t2'), signature: { type: 'transfer', signed: { amount: 7n } } } }],
+    ]);
+    // A further run that still reads the send as signed cannot claim it again: published once.
+    store.claimPublish.mockResolvedValue(false);
+    await wallets.requests();
+    await wallets.idle();
+    expect(sdk.publishSignedTransferPackage).toHaveBeenCalledTimes(1);
+    expect(store.publishedSend).toHaveBeenCalledTimes(1);
+  });
+
   it('never publishes a package it could not claim, and fails one that cannot be decoded', async () => {
     const { wallets, store, sdk } = await opened();
     store.openSends.mockResolvedValue([signed('s1'), signed('s2', { $bytes: 'zz' })]);

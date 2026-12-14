@@ -34,6 +34,7 @@ function fakeService(): FakeService {
     send: jest.fn(async () => ({ id: ID })),
     signSend: jest.fn(async () => ({ id: ID })),
     refuseSend: jest.fn(async () => ({ id: ID })),
+    renewSend: jest.fn(async () => ({ id: ID })),
   };
 }
 
@@ -76,6 +77,7 @@ const ROUTES: [string, string, unknown][] = [
   ['GET', `/v1/wallet/spark/send/${ID}`, undefined],
   ['POST', `/v1/wallet/spark/send/${ID}/signature`, { signature: {} }],
   ['POST', `/v1/wallet/spark/send/${ID}/refusal`, { code: 'policy' }],
+  ['POST', `/v1/wallet/spark/send/${ID}/renew`, undefined],
 ];
 
 function request(baseUrl: string, method: string, path: string, body?: unknown, session = true, signal?: AbortSignal) {
@@ -342,6 +344,63 @@ describe('Spark routes while the spark family is on', () => {
     response = await request(baseUrl, 'POST', `/v1/wallet/spark/send/${ID}/refusal`, { code: 'user-declined' });
     expect(response.status).toBe(201);
     expect(service.refuseSend).toHaveBeenCalledWith(ACCOUNT, ID, 'user-declined');
+  });
+
+  it('takes a request id and an amount in fiat with a send request', async () => {
+    const REQUEST_ID = '0b9d0b1c-6c1f-4d6e-9d1e-0c5c7b6a5f01';
+    let response = await request(baseUrl, 'POST', '/v1/wallet/spark/send', {
+      destination: 'spark1',
+      amountFiat: { amount: '10.50', currency: 'chf' },
+      clientRequestId: REQUEST_ID,
+      unknown: 'dropped',
+    });
+    expect(response.status).toBe(201);
+    expect(service.createSend).toHaveBeenLastCalledWith(ACCOUNT, {
+      destination: 'spark1',
+      amountFiat: { amount: '10.50', currency: 'chf' },
+      clientRequestId: REQUEST_ID,
+    });
+    // Both amounts pass the body check, so the service answers its own code for them.
+    response = await request(baseUrl, 'POST', '/v1/wallet/spark/send', {
+      destination: 'spark1',
+      amountSats: 5,
+      amountFiat: { amount: '1', currency: 'chf' },
+    });
+    expect(response.status).toBe(201);
+    expect(service.createSend).toHaveBeenLastCalledWith(ACCOUNT, {
+      destination: 'spark1',
+      amountSats: 5,
+      amountFiat: { amount: '1', currency: 'chf' },
+    });
+    // What amountFiat holds is the service's to check: any JSON object passes.
+    response = await request(baseUrl, 'POST', '/v1/wallet/spark/send', { destination: 'spark1', amountFiat: {} });
+    expect(response.status).toBe(201);
+  });
+
+  it('renews a send, with or without a body', async () => {
+    let response = await request(baseUrl, 'POST', `/v1/wallet/spark/send/${ID}/renew`);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ id: ID });
+    expect(service.renewSend).toHaveBeenCalledWith(ACCOUNT, ID);
+    response = await request(baseUrl, 'POST', `/v1/wallet/spark/send/${ID}/renew`, { anything: 1 });
+    expect(response.status).toBe(201);
+    expect(service.renewSend).toHaveBeenCalledTimes(2);
+    response = await request(baseUrl, 'POST', '/v1/wallet/spark/send/x/renew');
+    expect(response.status).toBe(400);
+    expect(service.renewSend).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['a request id that is no UUID', { destination: 'x', clientRequestId: 'payment-1' }],
+    ['a request id that is a number', { destination: 'x', clientRequestId: 1 }],
+    ['an empty request id', { destination: 'x', clientRequestId: '' }],
+    ['a fiat amount that is a string', { destination: 'x', amountFiat: '10.50 chf' }],
+    ['a fiat amount that is a number', { destination: 'x', amountFiat: 10.5 }],
+    ['a fiat amount that is a list', { destination: 'x', amountFiat: [{ amount: '1', currency: 'chf' }] }],
+  ])('refuses a send with %s', async (_label, body) => {
+    const response = await request(baseUrl, 'POST', '/v1/wallet/spark/send', body);
+    expect(response.status).toBe(400);
+    expect(service.createSend).not.toHaveBeenCalled();
   });
 
   it.each([
