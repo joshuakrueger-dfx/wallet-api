@@ -3,9 +3,16 @@ import { WalletAccount } from './wallet-account.entity';
 
 /**
  * `revoke` and `step-up` belong to one session of one account: `revoke` before a passkey is revoked, `step-up` before a
- * change that could cost the user the wallet seed (the password change, README "Password wallet").
+ * change that could cost the user the wallet seed (the password change, README "Password wallet"). So do
+ * `payment-setting`, before the setting "passkey before every payment" changes, and `payment`, before the signature of
+ * one payment is accepted while that setting is on (README "Payment confirmation"); a `payment` challenge names its
+ * payment in `paymentRef`.
  */
-export type PasskeyChallengePurpose = 'register' | 'authenticate' | 'revoke' | 'step-up';
+export type PasskeyChallengePurpose =
+  'register' | 'authenticate' | 'revoke' | 'step-up' | 'payment-setting' | 'payment';
+
+/** The purposes whose challenges belong to one session of one account. */
+export type SessionChallengePurpose = Exclude<PasskeyChallengePurpose, 'register' | 'authenticate'>;
 
 @Entity('passkey_challenge')
 @Index('IDX_passkey_challenge_client_key', ['clientKey', 'expiresAt'])
@@ -47,4 +54,8 @@ export class PasskeyChallenge {
   /** SHA-256 of the session token that began a revocation or step-up; null for register and authenticate ceremonies. */
   @Column({ name: 'session_key', type: 'text', nullable: true })
   sessionKey: string | null;
+
+  /** The payment a `payment` challenge is bound to (`bitcoin:<prepareId>`, `spark:<send id>`); else null. */
+  @Column({ name: 'payment_ref', type: 'text', nullable: true })
+  paymentRef: string | null;
 }

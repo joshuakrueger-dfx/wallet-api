@@ -1,4 +1,16 @@
-import { IsDefined, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsDefined,
+  IsIn,
+  IsInt,
+  IsObject,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 /** 21 million BTC in sats: no amount can be larger. */
 export const MAX_SATS = 2_100_000_000_000_000;
@@ -118,4 +130,12 @@ export class SignSparkSendDto {
   /** The device's signature of the prepared package (the SDK's `TransferSignature`). */
   @IsDefined()
   signature: unknown;
+
+  /**
+   * The passkey assertion for this send, `{ challengeId, response }` (`POST /v1/wallet/payment-confirmation/begin`,
+   * kind `spark`): needed while the account's setting "passkey before every payment" is on, ignored otherwise.
+   */
+  @IsOptional()
+  @IsObject()
+  confirmation?: unknown;
 }

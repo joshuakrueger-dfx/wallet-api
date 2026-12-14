@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsString } from 'class-validator';
+import { IsBoolean, IsObject, IsString } from 'class-validator';
 import { IsAbsentOr } from '../common/is-absent-or.decorator';
+import { PasskeyAssertionDto } from '../payment-confirmation/payment-confirmation.dto';
 import type { CancellationState } from './bitcoin-cancel';
 import { BitcoinPreparedInputDto, BitcoinPreparedOutputDto } from './bitcoin-prepare.dto';
 
@@ -24,6 +25,17 @@ export class BitcoinSubmitRequestDto {
   @IsAbsentOr()
   @IsString()
   psbt?: string;
+
+  @ApiPropertyOptional({
+    type: PasskeyAssertionDto,
+    description:
+      'The passkey assertion for this prepared payment (`POST /v1/wallet/payment-confirmation/begin`), needed with a ' +
+      'signed transaction while the account\'s setting "passkey before every payment" is on (403 ' +
+      '`PaymentConfirmationRequired` without it); ignored otherwise.',
+  })
+  @IsAbsentOr()
+  @IsObject()
+  confirmation?: unknown;
 }
 
 export type BitcoinOutgoingStatus = 'queued' | 'broadcast' | 'rejected' | 'failed' | 'confirmed' | 'replaced';

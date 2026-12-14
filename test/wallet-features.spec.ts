@@ -36,7 +36,7 @@ function allFeatures(flag: boolean): Record<WalletFeature, boolean> {
 }
 
 describe('wallet feature configuration', () => {
-  it('knows exactly the fifteen wallet features, in alphabetical order', () => {
+  it('knows exactly the sixteen wallet features, in alphabetical order', () => {
     expect([...WALLET_FEATURES]).toEqual([
       'assetList',
       'bitcoinCancel',
@@ -49,6 +49,7 @@ describe('wallet feature configuration', () => {
       'hardwareWallets',
       'lastPasskeyConfirmation',
       'passwordWallet',
+      'paymentConfirmation',
       'portfolioHistory',
       'sessionReloadSecret',
       'ultra',
@@ -65,6 +66,7 @@ describe('wallet feature configuration', () => {
     expect(isWalletFeature('hardwareWallets')).toBe(true);
     expect(isWalletFeature('lastPasskeyConfirmation')).toBe(true);
     expect(isWalletFeature('passwordWallet')).toBe(true);
+    expect(isWalletFeature('paymentConfirmation')).toBe(true);
     expect(isWalletFeature('portfolioHistory')).toBe(true);
     expect(isWalletFeature('sessionReloadSecret')).toBe(true);
     expect(isWalletFeature('ultra')).toBe(true);

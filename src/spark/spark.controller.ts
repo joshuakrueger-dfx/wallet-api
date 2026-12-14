@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  Optional,
   Param,
   ParseUUIDPipe,
   Post,
@@ -16,6 +17,7 @@ import {
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { AuthenticatedRequest, SessionGuard } from '../auth/session.guard';
+import { PaymentConfirmationService } from '../payment-confirmation/payment-confirmation.service';
 import { SparkFamilyGuard } from './spark-family.guard';
 import {
   AnswerSignRequestDto,
@@ -42,7 +44,12 @@ import { SparkService } from './spark.service';
 @UseGuards(SparkFamilyGuard, SessionGuard)
 @Controller('wallet/spark')
 export class SparkController {
-  constructor(private readonly spark: SparkService) {}
+  constructor(
+    private readonly spark: SparkService,
+    // Provided by the application (PaymentConfirmationModule); a controller built without it asks for no passkey
+    // assertion before a send's signature, as before the feature `paymentConfirmation`.
+    @Optional() private readonly confirmations?: PaymentConfirmationService,
+  ) {}
 
   @Post('identity-challenge')
   identityChallenge(@Req() request: AuthenticatedRequest, @Body() dto: SparkIdentityChallengeDto) {
@@ -129,13 +136,21 @@ export class SparkController {
     return this.spark.send(request.walletAccountId as string, id);
   }
 
+  /**
+   * While the account's setting "passkey before every payment" is on (README, "Payment confirmation"), the signature
+   * is stored only with `confirmation`, a fresh passkey assertion for this send (403
+   * `PaymentConfirmationRequired` without it); the assertion is used up before the signature is stored.
+   */
   @Post('send/:id/signature')
-  signSend(
+  async signSend(
     @Req() request: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SignSparkSendDto,
   ) {
-    return this.spark.signSend(request.walletAccountId as string, id, dto.signature);
+    const accountId = request.walletAccountId as string;
+    const confirmed = await this.confirmations?.require(accountId, 'spark', id, dto.confirmation);
+    await confirmed?.use();
+    return this.spark.signSend(accountId, id, dto.signature);
   }
 
   @Post('send/:id/refusal')

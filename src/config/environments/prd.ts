@@ -27,6 +27,7 @@ export const PrdEnvironment: EnvironmentConfig = {
     hardwareWallets: false, // BIP-32 derivation in prepared payments for Ledger, Trezor, and BitBox (403 while off)
     lastPasskeyConfirmation: true, // revoke/finish refuses the last passkey without confirmLast (M-05)
     passwordWallet: true, // wallet seed of a passkey without PRF under a personal password (/v1/wallet/seed)
+    paymentConfirmation: false, // setting "passkey before every payment" and its check on the payment routes
     portfolioHistory: true, // GET /v1/wallet/portfolio and /portfolio/history, and the portfolio sync job
     sessionReloadSecret: true, // POST /v1/wallet/session/reload-secret: per-session secret for a page reload
     ultra: false, // DFX Ultra 2-of-3 multisig account, /v1/wallet/ultra/* (403 while off)

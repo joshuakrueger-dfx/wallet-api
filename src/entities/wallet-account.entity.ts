@@ -24,4 +24,11 @@ export class WalletAccount {
    */
   @Column({ name: 'seed_protection', type: 'text', default: 'prf' })
   seedProtection: SeedProtection;
+
+  /**
+   * "Passkey before every payment" (README, "Payment confirmation"): while true, a payment's signature is accepted
+   * only with a fresh passkey assertion for that payment. Off by default; changed only with a passkey assertion.
+   */
+  @Column({ name: 'passkey_before_payment', type: 'boolean', default: false })
+  passkeyBeforePayment: boolean;
 }

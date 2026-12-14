@@ -73,6 +73,11 @@ export const WALLET_ERROR_CATALOG: Readonly<Record<string, WalletErrorEntry>> = 
     userMessage: 'This payment is too small to cancel: the fee of the cancellation would take all of it.',
     retryable: false,
   },
+  // The account asks for a passkey before every payment (README, "Payment confirmation").
+  PaymentConfirmationRequired: {
+    userMessage: 'Please confirm this payment with your passkey. Nothing was sent.',
+    retryable: false,
+  },
   // The signed payment does not fit the prepared one.
   SubmitPayloadInvalid: {
     userMessage: 'The signed payment could not be read. Nothing was sent.',
