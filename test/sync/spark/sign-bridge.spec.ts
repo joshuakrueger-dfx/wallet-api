@@ -28,8 +28,10 @@ import {
   signerBytes,
 } from '../../../src/sync/spark/sign-bridge';
 import { claimSigningPayload } from '../../../src/sync/spark/claim-payload';
+import { LOGIN_CHALLENGE_REFUSAL } from '../../../src/sync/spark/login-challenge';
 import { decodeSparkValue } from '../../../src/sync/spark/spark-codec';
 import { RecordingDb } from '../support/fakes';
+import { operatorLoginChallenge } from '../support/login-challenge';
 
 const ACCOUNT = '00000000-0000-4000-8000-0000000000a1';
 const IDENTITY = `02${'ab'.repeat(32)}`;
@@ -221,7 +223,7 @@ describe('proxy signers', () => {
 
   it('labels the operator login as the session, whatever job runs', async () => {
     const { bridge, signers } = setup();
-    const challenge = new Uint8Array([7, 7]);
+    const challenge = operatorLoginChallenge(IDENTITY);
     await (signers.spark[LOGIN_METHOD] as (...args: unknown[]) => Promise<unknown>)(challenge);
     expect(bridge.call).toHaveBeenLastCalledWith(ACCOUNT, SESSION_JOB, 'spark', LOGIN_METHOD, [challenge]);
   });
@@ -363,10 +365,12 @@ describe('proxy signers', () => {
       expect(await refusalCode(first.call('signMessage', payloadOf()))).toBe('forwarded');
     });
 
-    it(`keeps the newest ${MAX_OPEN_CLAIM_PAYLOADS} open payloads of a wallet`, async () => {
+    it('keeps the newest 16 open payloads of a wallet, the bound the device keeps too', async () => {
+      // The literal, not only the constant: the device counts to the same 16.
+      expect(MAX_OPEN_CLAIM_PAYLOADS).toBe(16);
       const { call } = claimSetup();
       const ids = Array.from(
-        { length: MAX_OPEN_CLAIM_PAYLOADS + 1 },
+        { length: 17 },
         (_, index) => `01a26576-a3f9-7f03-8dc2-${index.toString(16).padStart(12, '0')}`,
       );
       for (const id of ids) {
@@ -483,7 +487,7 @@ describe('proxy signers', () => {
     const { signers, inserts } = setupWithStore();
     // An operator challenge is a protobuf message with a random nonce: also as valid UTF-8 its field tags are control
     // characters, which no form from before v2 holds.
-    const challenge = new Uint8Array([0x08, 0x01, 0x10, 0x2d, 0x31, 0x32]);
+    const challenge = operatorLoginChallenge(IDENTITY);
     const login = signers.spark[LOGIN_METHOD] as (challenge: unknown) => Promise<unknown>;
     await expect(login(challenge)).resolves.toEqual({ bytes: [9] });
     expect(inserts()).toHaveLength(1);
@@ -502,11 +506,13 @@ describe('proxy signers', () => {
         expect(inserts()[expected - 1].params.slice(0, 5)).toEqual([ACCOUNT, 'receive', 'r7', 'spark', method]);
       }
     }
-    // Bytes that are no valid UTF-8 are no text of the forms from before v2.
-    await expect(login(new Uint8Array([0x61, 0xff, 0x2d, 0x31]))).resolves.toEqual({ bytes: [9] });
+    // Bytes that are no valid UTF-8 are no text of the forms from before v2, and no login challenge either.
+    expect(((await refusalOf(login(new Uint8Array([0x61, 0xff, 0x2d, 0x31])))) as SignRefusedError).code).toBe(
+      LOGIN_CHALLENGE_REFUSAL,
+    );
     await (signers.spark.prepareClaim as (request: unknown) => Promise<unknown>)({ leaves: [] });
-    expect(inserts()).toHaveLength(expected + 2);
-    expect(inserts()[expected + 1].params.slice(0, 5)).toEqual([ACCOUNT, 'receive', 'r7', 'spark', 'prepareClaim']);
+    expect(inserts()).toHaveLength(expected + 1);
+    expect(inserts()[expected].params.slice(0, 5)).toEqual([ACCOUNT, 'receive', 'r7', 'spark', 'prepareClaim']);
   });
 
   it('recognises the messages of an LNURL server only as bytes', () => {
@@ -588,10 +594,11 @@ describe('proxy signers', () => {
     // also a sparse array (a hole is copied as undefined).
     const sparse: number[] = [1];
     sparse[2] = 3;
+    const challenge = operatorLoginChallenge(IDENTITY);
     const forwarded: [string, unknown[]][] = [
-      [LOGIN_METHOD, [new Uint8Array([1, 2])]],
-      [LOGIN_METHOD, [[1, 2]]],
-      [LOGIN_METHOD, [Buffer.from([7])]],
+      [LOGIN_METHOD, [challenge]],
+      [LOGIN_METHOD, [[...challenge]]],
+      [LOGIN_METHOD, [Buffer.from(challenge)]],
       ['prepareStaticDepositClaim', [{ index: 0, userStatement: [1, 2] }]],
       ['signFrost', [[{ message: new Uint8Array([1]), keyPackage: { ids: [1, 2] } }]]],
       ['prepareTransfer', [{ leaves: [{ id: 'leaf-1' }], extra: sparse }]],
@@ -717,6 +724,10 @@ describe('proxy signers', () => {
       } else if (method === 'signMessage') {
         // Neutralised as the others, then refused as every signMessage.
         expect((refusal as SignRefusedError).code).toBe(SIGN_MESSAGE_REFUSAL);
+        expect(stored).toHaveLength(before);
+      } else if (method === LOGIN_METHOD) {
+        // Neutralised as the others, then refused as every login that is no login challenge.
+        expect((refusal as SignRefusedError).code).toBe(LOGIN_CHALLENGE_REFUSAL);
         expect(stored).toHaveLength(before);
       } else {
         expect(refusal).toBeUndefined();
@@ -846,7 +857,7 @@ describe('proxy signers', () => {
     expect(bridge.call).not.toHaveBeenCalled();
 
     // An operator challenge and a statement without the title still go to the device.
-    const challenge = new Uint8Array([1, 2, 3]);
+    const challenge = operatorLoginChallenge(IDENTITY);
     await expect(login(challenge)).resolves.toEqual({ bytes: [9] });
     expect(bridge.call).toHaveBeenLastCalledWith(ACCOUNT, SESSION_JOB, 'spark', LOGIN_METHOD, [challenge]);
     const statement = { index: 1, userStatement: new TextEncoder().encode('claim deposit') };

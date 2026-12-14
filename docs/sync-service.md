@@ -653,7 +653,8 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   directory of its own.
 - **Signers.** The SDK gets proxy signers. Every call becomes a row of `spark_sign_request` with the job that caused it
   (`session`, `claim`, `receive`, `send`); the device answers through wallet-api. Each wallet runs one piece of work at
-  a time, and the label is the job that runs; the operator login is always `session`. A `signMessage` is forwarded
+  a time, and the label is the job that runs; the operator login is always `session`, and it is forwarded only for a login
+  challenge of an operator or the SSP issued to the wallet's identity now (`login-challenge.ts`). A `signMessage` is forwarded
   only as the signing payload of a claim package the device just prepared, once per claim and in the job that
   prepared it (SDK `0.28.3` ends every claim with it; `claim-payload.ts`), and a message of an LNURL server is refused on every call that could sign it, both without a row
   ([spark-spike.md](spark-spike.md), section 6.2). The identity public key comes

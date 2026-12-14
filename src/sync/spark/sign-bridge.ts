@@ -3,6 +3,7 @@ import { SPARK_IDENTITY_PROOF_TITLE } from '../../spark/spark-session';
 import { SPARK_LIMITS } from '../../spark/spark.service';
 import type { Queryable } from '../database';
 import { claimSigningPayload } from './claim-payload';
+import { loginChallengeRefusal } from './login-challenge';
 import { decodeSparkValue, encodeSparkValue } from './spark-codec';
 import type { SdkSignerObject } from './sdk-port';
 
@@ -536,6 +537,15 @@ export function proxySigners(
         }
         if (isLnurlServerMessage(bytes)) {
           throw new SignRefusedError(LNURL_MESSAGE_REFUSAL);
+        }
+      }
+      // The operator login signs the bytes it is given with the identity key, so only a login challenge is forwarded:
+      // one of the two messages SDK 0.28.3 signs there, in its one encoding, issued to this wallet's identity, with a
+      // timestamp of now (`login-challenge.ts`, docs/spark-spike.md, 6.2). Checked above: the bytes are bytes.
+      if (method === LOGIN_METHOD) {
+        const refusal = loginChallengeRefusal(signerBytes(args[0]) as Buffer, identityPublicKey, Date.now());
+        if (refusal) {
+          throw new SignRefusedError(refusal);
         }
       }
       const current = jobOf(method);
