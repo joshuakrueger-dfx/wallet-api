@@ -661,6 +661,21 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   `SPARK_LOGIN_SIGN_TIMEOUT_SECONDS` (operators refuse after one minute), every other call `SPARK_SIGN_TIMEOUT_SECONDS`.
   A waiting call learns of the answer from the notification `spark_sign_answer` (and polls once a second as a
   fallback).
+- **Leaf cap.** The answer of a device to `prepareClaim` and to `prepareTransfer` grows with the leaves the request
+  covers (about 5.3 KB per leaf: 74,664 bytes for a swap of 14 leaves), and wallet-api stores an answer or a signature
+  of at most 512 KiB (`SPARK_LIMITS.maxAnswerBytes`, README.md, "Spark"). The proxy signer therefore asks a device to
+  sign for at most 48 leaves at once (`MAX_SIGN_LEAVES`: what fits into half of that limit at 5,400 bytes per leaf; the
+  other half is margin). A `prepareClaim` or `prepareTransfer` over more leaves is refused before any sign request is
+  written (`leaf-limit`), and a send whose package covers more leaves is not stored for the device. The ends are
+  defined: such a send is `failed` with the error code `leaf-limit`; a sync that could not claim such a transfer
+  leaves the wallet `ready` with the error code `claim-leaf-limit` in `GET /v1/wallet/spark/state`, the transfer stays
+  pending at the operators and every later sync tries it again, without a sign request. A device whose answer
+  wallet-api refused as too large (413 `SparkAnswerTooLarge`) refuses the sign request with the code
+  `answer-too-large` instead of sending it again; that ends a send as `failed` with `answer-too-large` and a claim
+  with the wallet error code `claim-answer-too-large`. The next sync that claims clears the wallet's error code. The
+  SDK has no setting for the leaves of one swap or claim: the leaves of a claim are the sender's, and a swap takes the
+  leaves the SDK selects. What it offers is to keep the wallet's leaves few: `optimizeLeaves` and
+  `leafOptimizationConfig` (`multiplicity`) of its configuration, which this service does not call or set today.
 - **Jobs.** The jobs queue work per wallet and return, so a slow device holds up only its own wallet.
   `spark.sessions` opens and closes instances; `spark.sync` syncs (which claims incoming transfers) and stores balance
   and payments without preimages: the newest page by page until a payment it already stored as final and every

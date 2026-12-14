@@ -390,7 +390,10 @@ The limit of an answer and of a signature is 512 KiB (524,288 bytes) of the valu
 to `prepareClaim` for a swap of 14 leaves was 74,664 bytes, and under the former limit of 64 KiB every retry was
 refused, so the send never ended. The request body adds only its field name (`{"answer":…}`, 11 bytes; `{"signature":…}`,
 14 bytes), so the largest accepted answer arrives in a body of 524,299 bytes, about half of the 1 MB (1,048,576 bytes)
-JSON body limit. A body over 1 MB is refused before the route with 413 `PayloadTooLarge`, whatever it holds.
+JSON body limit. A body over 1 MB is refused before the route with 413 `PayloadTooLarge`, whatever it holds. The sync service keeps the answers below it: it asks a device to sign for at most 48 leaves at once, and a send or
+a claim over more ends with the error code `leaf-limit` (a send, `failed`) or `claim-leaf-limit` (the wallet state)
+without a sign request ([docs/sync-service.md](docs/sync-service.md), Spark, "Leaf cap"). A device that gets this 413
+refuses the sign request with the code `answer-too-large`; it does not send the answer again.
 
 ## Esplora proxy
 
