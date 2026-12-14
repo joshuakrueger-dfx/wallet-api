@@ -604,8 +604,10 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   `SPARK_NETWORK` is `regtest`: on `dev`, `stg`, and `prd`, and with mainnet, it stops the sync service at boot, also
   while the spark family is off. The file is read once at boot, while the family is on; it must be a JSON object of at
   most 65536 bytes, and what it says is checked by the SDK when the first wallet opens. wallet-api does not read it:
-  it is given the SSP's identity key alone (`SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`, README.md, "Optional variables"),
-  under the same rule, and hands it to the device. No deployed environment sets either variable.
+  it is given the SSP's identity key (`SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`) and the signing operators with their
+  threshold (`SPARK_LOCAL_OPERATORS`: `threshold` and `id`, `identifier` and `identityPublicKey` of each entry of
+  `signingOperators` of this file) as settings of its own (README.md, "Optional variables"), under the same rule,
+  and hands them to the device. No deployed environment sets any of the three variables.
 - **SDK.** Breez SDK Spark `0.28.3` (Node build) in server mode (`defaultServerConfig`, no background work), built for
   the network of `SPARK_NETWORK`. One instance per wallet whose device holds a live session (`spark_session`, seen
   within the 60 s that the endpoints use as well, `src/spark/spark-session.ts`); it is closed when the session ends, once its current

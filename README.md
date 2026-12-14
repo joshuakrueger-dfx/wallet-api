@@ -116,6 +116,20 @@ Optional variables:
   `regtest`: set on `dev`, `stg`, or `prd`, or with mainnet, or to anything but such a key, it stops boot. No deployed
   environment sets it. The sync service is given the network itself in `SPARK_CONFIG_FILE`, under the same rule
   ([docs/sync-service.md](docs/sync-service.md), Spark).
+- `SPARK_LOCAL_OPERATORS`: only for a local Spark network as well: the signing operators of that network and their
+  threshold, which `GET /v1/wallet/config` then names (`sparkLocalOperators`). A device pins the operators of each
+  network and signs a claim, a transfer or a Lightning receive only for exactly them; on a local network it takes
+  them from this answer, and only in a local build on regtest (`@dfx.swiss/wallet`). The value is JSON of exactly
+  this form, in at most 16384 characters:
+  `{"threshold":2,"operators":[{"id":0,"identifier":"<64 hex>","identityPublicKey":"<66 hex>"}]}`: 1 to 32
+  operators, `threshold` a whole number from 1 to their number, `id` a whole number from 0, `identifier` 32 bytes and
+  `identityPublicKey` a compressed public key, both in lower-case hex, no `id`, `identifier` or `identityPublicKey`
+  twice, and no other field. It is `threshold` and, per entry of `signingOperators`, `id`, `identifier` and
+  `identityPublicKey` of the file the sync service reads (`SPARK_CONFIG_FILE`), for example
+  `jq -c '{threshold, operators: [.signingOperators[] | {id, identifier, identityPublicKey}]}' spark-config.json`.
+  The variable is allowed only when `ENVIRONMENT` is `loc` and `SPARK_NETWORK` is `regtest`: set on `dev`, `stg`, or
+  `prd`, or with mainnet, or to anything but that form, it stops boot. No deployed environment sets it. wallet-api
+  does not read the sync service's file: an endpoint process reads its own settings only.
 
 wallet-api does not read `WALLET_PRICE_URL`, `WALLET_PRICE_HOSTS`, `WALLET_PRICE_PROXY_ORIGIN`, or
 `WALLET_PRICE_HISTORY_URL`: since step 4 of the sync migration the sync service reads them and fills `price_quote` and
@@ -157,10 +171,12 @@ Wallet API decides which chain families the passkey wallet offers. The app shows
 Every family is always present, as `true` (offered) or `false` (not offered), and so is every feature switch of
 `walletFeatures` (section "Features"). `sparkNetwork` is always present as well, also while `spark` is off: `mainnet`
 or `regtest`, the value of `SPARK_NETWORK` ("Optional variables"). It is no switch; the device's Spark signer derives
-its keys for this network and accepts only its addresses and invoices. One more field exists only in a local run
-(`ENVIRONMENT` `loc`) on a Spark network of its own: `sparkLocalSsp`, `{ "identityPublicKey": string }`, the SSP of
-that network (`SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`, "Optional variables"). No deployed environment answers it, and
-there is no other field.
+its keys for this network and accepts only its addresses and invoices. Two more fields exist only in a local run
+(`ENVIRONMENT` `loc`) on a Spark network of its own, each only while its variable is set ("Optional variables"):
+`sparkLocalSsp`, `{ "identityPublicKey": string }`, the SSP of that network (`SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`),
+and `sparkLocalOperators`, `{ "threshold": number, "operators": [{ "id": number, "identifier": string,
+"identityPublicKey": string }] }`, its signing operators as the variable names them (`SPARK_LOCAL_OPERATORS`). No
+deployed environment answers either, and there is no other field.
 
 The switches are not environment variables. Each environment has its own file in this repository,
 `src/config/environments/<env>.ts`, selected by `ENVIRONMENT`. The process reads the file at boot. Every file must

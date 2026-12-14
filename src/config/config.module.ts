@@ -1,9 +1,11 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  SPARK_LOCAL_OPERATORS_VARIABLE,
   SPARK_LOCAL_SSP_VARIABLE,
   SPARK_NETWORK_VARIABLE,
   SparkNetworkSetting,
+  readSparkLocalOperators,
   readSparkLocalSsp,
   readSparkNetwork,
 } from '../spark/spark-network';
@@ -29,7 +31,7 @@ export function createWalletFeatures(config: ConfigService): WalletFeatures {
 
 // A connection setting, not a switch: the Spark network comes from SPARK_NETWORK (src/spark/spark-network.ts). An
 // unknown value, or regtest on prd, stops the application; so does the SSP of a local Spark network
-// (SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY) anywhere but on loc with regtest.
+// (SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY) and its operators (SPARK_LOCAL_OPERATORS) anywhere but on loc with regtest.
 export function createSparkNetworkSetting(config: ConfigService): SparkNetworkSetting {
   const environment = parseEnvironment(config.get<string>('ENVIRONMENT'));
   const network = readSparkNetwork(
@@ -40,6 +42,11 @@ export function createSparkNetworkSetting(config: ConfigService): SparkNetworkSe
     network,
     readSparkLocalSsp(
       { [SPARK_LOCAL_SSP_VARIABLE]: config.get<unknown>(SPARK_LOCAL_SSP_VARIABLE) },
+      environment,
+      network,
+    ),
+    readSparkLocalOperators(
+      { [SPARK_LOCAL_OPERATORS_VARIABLE]: config.get<unknown>(SPARK_LOCAL_OPERATORS_VARIABLE) },
       environment,
       network,
     ),

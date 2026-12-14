@@ -100,6 +100,7 @@ export type WalletConfigAnswer = WalletConfigResponse & {
   features: Record<WalletFeature, boolean>;
   sparkNetwork: SparkNetwork;
   sparkLocalSsp?: SparkLocalSspDto;
+  sparkLocalOperators?: SparkLocalOperatorsDto;
 };
 
 class SparkLocalSspDto {
@@ -108,6 +109,31 @@ class SparkLocalSspDto {
     example: '02a0c5b7e0b4a3f1d2c9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6',
   })
   identityPublicKey: string;
+}
+
+class SparkLocalOperatorDto {
+  @ApiProperty({ description: 'Index of the operator in the configuration of the local Spark network', example: 0 })
+  id: number;
+
+  @ApiProperty({
+    description: 'FROST identifier of the operator: 32 bytes as 64 lower-case hex characters',
+    example: '0000000000000000000000000000000000000000000000000000000000000001',
+  })
+  identifier: string;
+
+  @ApiProperty({
+    description: 'Identity public key of the operator, compressed, in lower-case hex',
+    example: '03a0c5b7e0b4a3f1d2c9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6',
+  })
+  identityPublicKey: string;
+}
+
+class SparkLocalOperatorsDto {
+  @ApiProperty({ description: 'Number of operators whose shares rebuild a secret', example: 2 })
+  threshold: number;
+
+  @ApiProperty({ type: [SparkLocalOperatorDto] })
+  operators: SparkLocalOperatorDto[];
 }
 
 class WalletConfigDto implements WalletConfigAnswer {
@@ -133,6 +159,15 @@ class WalletConfigDto implements WalletConfigAnswer {
       'deployed environment; a device accepts it only in a local build and keeps its pinned SSP otherwise.',
   })
   sparkLocalSsp?: SparkLocalSspDto;
+
+  @ApiPropertyOptional({
+    type: SparkLocalOperatorsDto,
+    description:
+      'Only in a local run (ENVIRONMENT loc) on a Spark network of its own: the signing operators of that network ' +
+      'and their threshold. Absent in every deployed environment; a device accepts it only in a local build on ' +
+      'regtest and keeps its pinned operators otherwise.',
+  })
+  sparkLocalOperators?: SparkLocalOperatorsDto;
 }
 
 @ApiTags('config')
@@ -150,11 +185,13 @@ export class WalletConfigController {
   @ApiOkResponse({ type: WalletConfigDto })
   get(): WalletConfigAnswer {
     const localSsp = this.spark.localSspIdentityPublicKey;
+    const localOperators = this.spark.localOperators;
     return {
       ...this.families.toResponse(),
       features: this.features.toResponse(),
       sparkNetwork: this.spark.network,
       ...(localSsp === undefined ? {} : { sparkLocalSsp: { identityPublicKey: localSsp } }),
+      ...(localOperators === undefined ? {} : { sparkLocalOperators: localOperators }),
     };
   }
 }

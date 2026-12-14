@@ -62,13 +62,16 @@ export class SparkNetworkSetting {
     readonly network: SparkNetwork,
     /** The SSP of a local Spark network (`SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY`); undefined in every deployment. */
     readonly localSspIdentityPublicKey?: string,
+    /** The signing operators of a local Spark network (`SPARK_LOCAL_OPERATORS`); undefined in every deployment. */
+    readonly localOperators?: SparkLocalOperators,
   ) {}
 }
 
 /**
  * A local Spark network: operators and a service provider (SSP) of one's own on a regtest chain, as a full-stack test
- * runs them, instead of the hosted network the SDK knows by name. Two connection settings describe it, one per
- * process, and both are refused at boot unless `ENVIRONMENT` is `loc` and `SPARK_NETWORK` is `regtest`:
+ * runs them, instead of the hosted network the SDK knows by name. Three connection settings describe it, one for the
+ * sync service and two for wallet-api, and each is refused at boot unless `ENVIRONMENT` is `loc` and `SPARK_NETWORK`
+ * is `regtest`:
  *
  * - `SPARK_CONFIG_FILE` (sync service): the file with the network's operators and SSP that the SDK is built with
  *   (`src/sync/spark/spark-config.ts`).
@@ -76,12 +79,19 @@ export class SparkNetworkSetting {
  *   hands to the device. A device pins the SSP of each network and signs Lightning transfers only to it; it takes a
  *   key named by the server only in a local build (`@dfx.swiss/wallet`), so this answer can never move the pin of a
  *   deployed environment.
+ * - `SPARK_LOCAL_OPERATORS` (wallet-api): the signing operators of that network and their threshold, which
+ *   `GET /v1/wallet/config` hands to the device as `sparkLocalOperators`. A device pins the operators of each network
+ *   and signs a claim, a transfer or a Lightning receive only for exactly them; on a local network it takes them from
+ *   this answer, and only in a local build. wallet-api does not read the sync service's file: an endpoint process
+ *   reads its own settings only, so it is given the public part it answers, as it is given the SSP's key.
  *
- * Neither is set in `dev`, `stg` or `prd`: there the process does not start with one of them.
+ * None is set in `dev`, `stg` or `prd`: there the process does not start with one of them.
  */
 export const SPARK_CONFIG_FILE_VARIABLE = 'SPARK_CONFIG_FILE';
 
 export const SPARK_LOCAL_SSP_VARIABLE = 'SPARK_LOCAL_SSP_IDENTITY_PUBLIC_KEY';
+
+export const SPARK_LOCAL_OPERATORS_VARIABLE = 'SPARK_LOCAL_OPERATORS';
 
 /** A local Spark network exists only in a local run. */
 export const SPARK_LOCAL_NETWORK_ENVIRONMENTS: readonly string[] = ['loc'];
@@ -130,4 +140,105 @@ export function readSparkLocalSsp(
     throw new Error(`${SPARK_LOCAL_SSP_VARIABLE} must be a compressed public key in lower-case hex`);
   }
   return value;
+}
+
+/** One signing operator of a local Spark network, as `GET /v1/wallet/config` answers it. */
+export type SparkLocalOperator = {
+  /** The index of the operator in the network's configuration: a whole number from 0. */
+  id: number;
+  /** The operator's FROST identifier: 32 bytes as 64 lower-case hex characters. */
+  identifier: string;
+  /** The operator's identity key: a compressed public key as 66 lower-case hex characters. */
+  identityPublicKey: string;
+};
+
+/** The signing operators of a local Spark network and the number of them whose shares rebuild a secret. */
+export type SparkLocalOperators = { threshold: number; operators: SparkLocalOperator[] };
+
+/** The largest `SPARK_LOCAL_OPERATORS` that is read, in characters. */
+export const SPARK_LOCAL_OPERATORS_MAX_LENGTH = 16_384;
+
+/** The most operators `SPARK_LOCAL_OPERATORS` may name. */
+export const SPARK_LOCAL_OPERATORS_MAX_COUNT = 32;
+
+/** 32 bytes in lower-case hex. */
+const IDENTIFIER = /^[0-9a-f]{64}$/;
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const hasExactly = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
+  Object.keys(value).length === keys.length && keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
+
+const isIndex = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** The operators of `value` when it is exactly the documented form, else undefined. */
+function parseSparkLocalOperators(value: unknown): SparkLocalOperators | undefined {
+  if (!isPlainObject(value) || !hasExactly(value, ['threshold', 'operators'])) {
+    return undefined;
+  }
+  const { threshold, operators } = value;
+  if (!Array.isArray(operators) || operators.length === 0 || operators.length > SPARK_LOCAL_OPERATORS_MAX_COUNT) {
+    return undefined;
+  }
+  if (!isIndex(threshold) || threshold < 1 || threshold > operators.length) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const parsed: SparkLocalOperator[] = [];
+  for (const operator of operators as unknown[]) {
+    if (!isPlainObject(operator) || !hasExactly(operator, ['id', 'identifier', 'identityPublicKey'])) {
+      return undefined;
+    }
+    const { id, identifier, identityPublicKey } = operator;
+    if (
+      !isIndex(id) ||
+      typeof identifier !== 'string' ||
+      !IDENTIFIER.test(identifier) ||
+      typeof identityPublicKey !== 'string' ||
+      !COMPRESSED_PUBLIC_KEY.test(identityPublicKey)
+    ) {
+      return undefined;
+    }
+    // No operator twice: neither an id, nor an identifier, nor a key.
+    const marks = [`id:${id}`, `identifier:${identifier}`, `key:${identityPublicKey}`];
+    if (marks.some((mark) => seen.has(mark))) {
+      return undefined;
+    }
+    marks.forEach((mark) => seen.add(mark));
+    parsed.push({ id, identifier, identityPublicKey });
+  }
+  return { threshold, operators: parsed };
+}
+
+/**
+ * `SPARK_LOCAL_OPERATORS`: the signing operators of the local network, or undefined without the setting (every
+ * deployed environment). The value is JSON of exactly this form, in at most `SPARK_LOCAL_OPERATORS_MAX_LENGTH`
+ * characters: `{ "threshold": n, "operators": [{ "id": n, "identifier": "<64 hex>", "identityPublicKey": "<66 hex>" }] }`
+ * with 1 to `SPARK_LOCAL_OPERATORS_MAX_COUNT` operators, a whole `threshold` from 1 to their number, whole ids from 0,
+ * identifiers of 32 bytes and compressed public keys in lower-case hex, no id, identifier or key twice, and no other
+ * field. Anything else stops boot; the error names the variable, never its value.
+ */
+export function readSparkLocalOperators(
+  env: Readonly<Record<string, unknown>>,
+  environment: string,
+  network: SparkNetwork,
+): SparkLocalOperators | undefined {
+  const value = readSparkLocalSetting(env, SPARK_LOCAL_OPERATORS_VARIABLE, environment, network);
+  if (value === undefined) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = value.length > SPARK_LOCAL_OPERATORS_MAX_LENGTH ? undefined : JSON.parse(value);
+  } catch {
+    parsed = undefined;
+  }
+  const operators = parseSparkLocalOperators(parsed);
+  if (operators === undefined) {
+    throw new Error(
+      `${SPARK_LOCAL_OPERATORS_VARIABLE} must be JSON of the form {"threshold":n,"operators":[{"id":n,"identifier":"<64 hex>","identityPublicKey":"<66 hex>"}]}: a threshold from 1 to the number of operators, lower-case hex, no operator twice, no other field`,
+    );
+  }
+  return operators;
 }
