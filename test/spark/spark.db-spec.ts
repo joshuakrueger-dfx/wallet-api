@@ -496,14 +496,63 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       );
       const rows = await store.payments(ACCOUNT, 0, 20);
       expect(rows.map((row) => row.id)).toEqual(['new', 'old']);
-      expect(rows[0]).toMatchObject({
+      expect(rows[0]).toEqual({
+        id: 'new',
         direction: 'send',
+        method: 'spark',
         status: 'pending',
         amountSats: 2_100_000_000_000_000,
         feeSats: 3,
+        paidAt: expect.any(Date),
+        invoice: null,
+        description: null,
+        sendDestination: null,
       });
-      expect(rows[1]).toMatchObject({ details: { description: 'tea' } });
+      expect(rows[1]).toMatchObject({ method: 'lightning', description: 'tea', invoice: null });
       expect((await store.payments(ACCOUNT, 1, 20)).map((row) => row.id)).toEqual(['old']);
+    });
+
+    it('lists Lightning and Spark payments only, and pages over those', async () => {
+      await sync.query(`DELETE FROM spark_payment`);
+      await sync.query(
+        `INSERT INTO spark_payment (wallet_account_id, id, direction, method, status, amount_sats, fee_sats, paid_at, details)
+         VALUES ($1, 'l1', 'receive', 'lightning', 'completed', 10, 0, now() - interval '5 minutes', '{"invoice":"lnbc1x"}'),
+                ($1, 't1', 'receive', 'token', 'completed', 999, 0, now() - interval '4 minutes', '{}'),
+                ($1, 'd1', 'receive', 'deposit', 'completed', 999, 0, now() - interval '3 minutes', '{}'),
+                ($1, 'w1', 'send', 'withdraw', 'completed', 999, 0, now() - interval '2 minutes', '{}'),
+                ($1, 'u1', 'send', 'unknown', 'failed', 999, 0, now() - interval '1 minute', '{}'),
+                ($1, 's1', 'send', 'spark', 'failed', 20, 1, now(), '{}')`,
+        [ACCOUNT],
+      );
+      expect((await store.payments(ACCOUNT, 0, 20)).map((row) => [row.id, row.method, row.invoice])).toEqual([
+        ['s1', 'spark', null],
+        ['l1', 'lightning', 'lnbc1x'],
+      ]);
+      // The offset counts listed payments: the second page starts at the Lightning payment, not at a token.
+      expect((await store.payments(ACCOUNT, 1, 1)).map((row) => row.id)).toEqual(['l1']);
+      expect(await store.payments(ACCOUNT, 2, 20)).toEqual([]);
+    });
+
+    it('names the destination of the send that made a payment: of this account only, the newest send', async () => {
+      await sync.query(`DELETE FROM spark_payment`);
+      await sync.query(
+        `INSERT INTO spark_payment (wallet_account_id, id, direction, method, status, amount_sats, fee_sats, paid_at, details)
+         VALUES ($1, 'sent', 'send', 'spark', 'completed', 20, 1, now(), '{}'),
+                ($1, 'received', 'receive', 'spark', 'completed', 20, 0, now() - interval '1 minute', '{}')`,
+        [ACCOUNT],
+      );
+      await owner.query(
+        `INSERT INTO spark_send_request (wallet_account_id, destination, status, payment_id, created_at)
+         VALUES ($1, 'spark1older', 'failed', 'sent', now() - interval '1 hour'),
+                ($1, 'spark1newer', 'published', 'sent', now()),
+                ($2, 'spark1foreign', 'published', 'sent', now() + interval '1 hour'),
+                ($2, 'spark1foreign', 'published', 'received', now())`,
+        [ACCOUNT, OTHER],
+      );
+      expect((await store.payments(ACCOUNT, 0, 20)).map((row) => [row.id, row.sendDestination])).toEqual([
+        ['sent', 'spark1newer'],
+        ['received', null],
+      ]);
     });
   });
 

@@ -45,8 +45,43 @@ function signRequestView(row: SignRequestRow) {
   };
 }
 
-function paymentView(row: PaymentRow) {
-  return { ...row, paidAt: iso(row.paidAt) };
+/**
+ * A payment as `GET /v1/wallet/spark/payments` answers it (README.md, "Spark payments"): a stable shape of this
+ * service, with closed sets for `direction`, `kind` and `status`, so a client lists received and sent payments without
+ * knowing the SDK.
+ */
+export type SparkPaymentView = {
+  id: string;
+  direction: 'in' | 'out';
+  kind: 'lightning' | 'spark';
+  status: 'pending' | 'completed' | 'failed';
+  amountSats: number;
+  feeSats: number;
+  time: string;
+  invoice: string | null;
+  address: string | null;
+  description: string | null;
+};
+
+/** A stored send destination is a BOLT11 invoice (lower case, `ln…`) or a Spark address. */
+const isInvoice = (destination: string): boolean => destination.startsWith('ln');
+
+export function paymentView(row: PaymentRow): SparkPaymentView {
+  const destination = row.sendDestination;
+  return {
+    id: row.id,
+    direction: row.direction === 'send' ? 'out' : 'in',
+    kind: row.method,
+    status: row.status,
+    amountSats: row.amountSats,
+    feeSats: row.feeSats,
+    time: iso(row.paidAt) as string,
+    // The invoice the SDK reports, else the invoice the account's send named.
+    invoice: row.invoice ?? (destination !== null && isInvoice(destination) ? destination : null),
+    // The Spark address the account's send named; a received payment names none.
+    address: destination !== null && !isInvoice(destination) ? destination : null,
+    description: row.description,
+  };
 }
 
 function receiveView(row: ReceiveRow) {
@@ -197,7 +232,11 @@ export class SparkService {
     throw WalletErrors.sparkRequestClosed();
   }
 
-  async payments(accountId: string, offset = 0, limit: number = SPARK_LIMITS.defaultPaymentsLimit) {
+  async payments(
+    accountId: string,
+    offset = 0,
+    limit: number = SPARK_LIMITS.defaultPaymentsLimit,
+  ): Promise<{ payments: SparkPaymentView[] }> {
     const rows = await this.store.payments(accountId, offset, limit);
     return { payments: rows.map(paymentView) };
   }

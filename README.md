@@ -349,22 +349,22 @@ certain outcome; the sync service then settles it from the wallet's payments and
 **Guard order:** the spark family first (403 `WalletFamilyDisabled` while it is off, before the token check and any
 lookup), then the session (401 without a valid session), then body and parameter validation (400), then the route.
 
-| Route                                             | Does                                                                                                     |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `POST /v1/wallet/spark/identity-challenge`        | a challenge for `identityPublicKey` and `purpose` (`address` or `session`), valid 120 s, single use      |
-| `PUT /v1/wallet/spark/session`                    | starts the device session for the identity of the account's Spark address, with `challenge`, `signature` |
-| `DELETE /v1/wallet/spark/session`                 | ends the session (204)                                                                                   |
-| `GET /v1/wallet/spark/state`                      | session (live or not), wallet status, balance, sync time                                                 |
-| `GET /v1/wallet/spark/sign-requests`              | the pending sign requests; `waitSeconds` 0–25 waits on the database; every call marks the session seen   |
-| `POST /v1/wallet/spark/sign-requests/:id/answer`  | stores the device's answer (204)                                                                         |
-| `POST /v1/wallet/spark/sign-requests/:id/refusal` | stores the device's refusal, a short code only (204)                                                     |
-| `GET /v1/wallet/spark/payments`                   | the payment history, `offset` 0–10000, `limit` 1–100                                                     |
-| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                           |
-| `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                       |
-| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice)                                            |
-| `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs                                   |
-| `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package                                           |
-| `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only                                       |
+| Route                                             | Does                                                                                                         |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `POST /v1/wallet/spark/identity-challenge`        | a challenge for `identityPublicKey` and `purpose` (`address` or `session`), valid 120 s, single use          |
+| `PUT /v1/wallet/spark/session`                    | starts the device session for the identity of the account's Spark address, with `challenge`, `signature`     |
+| `DELETE /v1/wallet/spark/session`                 | ends the session (204)                                                                                       |
+| `GET /v1/wallet/spark/state`                      | session (live or not), wallet status, balance, sync time                                                     |
+| `GET /v1/wallet/spark/sign-requests`              | the pending sign requests; `waitSeconds` 0–25 waits on the database; every call marks the session seen       |
+| `POST /v1/wallet/spark/sign-requests/:id/answer`  | stores the device's answer (204)                                                                             |
+| `POST /v1/wallet/spark/sign-requests/:id/refusal` | stores the device's refusal, a short code only (204)                                                         |
+| `GET /v1/wallet/spark/payments`                   | the received and sent Lightning and Spark payments ("Spark payments" below), `offset` 0–10000, `limit` 1–100 |
+| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                               |
+| `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                           |
+| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice)                                                |
+| `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs                                       |
+| `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package                                               |
+| `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only                                           |
 
 Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, and validation errors:
 
@@ -384,6 +384,56 @@ Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, 
 | `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice         |
 | `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                 |
 | `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet                  |
+
+### Spark payments
+
+`GET /v1/wallet/spark/payments` lists the Lightning and Spark payments of the account, received and sent, from the
+database only: the rows the sync service stored from the wallet's payments (`spark_payment`). It is the list a client
+shows as the Lightning part of its history; the client needs no logic of its own and no knowledge of the SDK. Guards as
+every Spark route (family, then session).
+
+- Query `offset` (0 to 10000, default 0) and `limit` (1 to 100, default 20); anything else answers 400 `BadRequest`.
+- Order: newest first by `time`. `offset` and `limit` count the payments of this list.
+- A payment the SDK reports with another method (a token, an on-chain deposit or withdrawal) is not listed: this
+  service starts none, and its amount is no amount in sats of this list.
+
+Response 200, `payments` always present (empty when there is none):
+
+```json
+{
+  "payments": [
+    {
+      "id": "0193f0a1-7c5e-7d2a-9a41-5d3c6f0e8f2b",
+      "direction": "out",
+      "kind": "lightning",
+      "status": "completed",
+      "amountSats": 2500,
+      "feeSats": 3,
+      "time": "2026-12-14T10:15:30.000Z",
+      "invoice": "lnbc25u1p…",
+      "address": null,
+      "description": "tea"
+    }
+  ]
+}
+```
+
+| Field         | Type           | Meaning                                                                                                                                                      |
+| ------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`          | string         | the id of the payment, unique per account and stable; `paymentId` of a send (`GET send/:id`) names it                                                        |
+| `direction`   | string         | `in` (received) or `out` (sent); no other value                                                                                                              |
+| `kind`        | string         | `lightning` (paid over a BOLT11 invoice) or `spark` (a transfer between Spark wallets); no other value                                                       |
+| `status`      | string         | `pending` (not final yet), `completed` (final: the amount arrived or left), or `failed` (final: nothing arrived or left); no other value                     |
+| `amountSats`  | number         | the amount in sats, without the fee; a whole number                                                                                                          |
+| `feeSats`     | number         | the fee the wallet paid in sats                                                                                                                              |
+| `time`        | string         | the time of the payment, ISO 8601 in UTC with milliseconds                                                                                                   |
+| `invoice`     | string or null | the BOLT11 invoice of the payment: the one the wallet reports, else the invoice of the account's send that made it; `null` when neither names one            |
+| `address`     | string or null | the Spark address a sent payment went to, from the account's send that made it; `null` for a received payment and for a payment no send of this service made |
+| `description` | string or null | the description of the invoice of a Lightning payment, as the wallet reports it; `null` when it has none                                                     |
+
+Every field is always present. A `pending` payment may still change with a later sync; a final one does not. The
+list answers what the sync service stored last: `GET /v1/wallet/spark/state` says when
+(`wallet.syncedAt`).
 
 ## Esplora proxy
 
