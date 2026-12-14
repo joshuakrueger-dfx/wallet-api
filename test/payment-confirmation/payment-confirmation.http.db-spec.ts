@@ -102,6 +102,7 @@ describe('payment confirmation over HTTP (Postgres)', () => {
       'btc_address_owner',
       'btc_watched_address',
       'btc_chain_tip',
+      'btc_fee_estimate',
       'passkey_challenge',
       'passkey_ceremony_begin',
       'passkey_credential',
@@ -160,12 +161,19 @@ describe('payment confirmation over HTTP (Postgres)', () => {
     return finish.body.token;
   }
 
-  /** The rows the sync service would have written: a fresh tip, the two addresses, 100,000 sats per byte in `bytes`. */
+  /**
+   * The rows the sync service would have written: a fresh tip, fresh fee estimates (the bounds of the custom fee rate
+   * the payments here name), the two addresses, 100,000 sats per byte in `bytes`.
+   */
   async function storeSyncedWallet(account: string, bytes: string[]): Promise<void> {
     const network = bitcoinNetwork(REGTEST) as NonNullable<ReturnType<typeof bitcoinNetwork>>;
     await owner.query(
       `INSERT INTO btc_chain_tip (blockchain, height, hash, node_height, synced_at) VALUES ($1, 200, $2, 200, now())`,
       [REGTEST, '00'.repeat(32)],
+    );
+    await owner.query(
+      `INSERT INTO btc_fee_estimate (blockchain, estimates, synced_at) VALUES ($1, '{"1": 3, "6": 2, "144": 1}', now())`,
+      [REGTEST],
     );
     await owner.query(
       `INSERT INTO btc_watched_address (blockchain, address, wallet_account_id, status, synced_at, synced_tip_height)
@@ -348,13 +356,15 @@ describe('payment confirmation over HTTP (Postgres)', () => {
 
   it('queues a signed Bitcoin payment only with an assertion for exactly that payment while the setting is on', async () => {
     await setSetting(true);
-    const payment = await prepare();
+    // The assertion of another payment of the account, made while that one was live: a new prepare releases the
+    // account's earlier unsubmitted prepares of its addresses, so the other payment comes first.
     const other = await prepare('10000');
+    const forOther = await confirm('bitcoin', other.prepareId);
+    const payment = await prepare();
     const signed = { prepareId: payment.prepareId, transactionHex: signedHex(payment) };
 
     await expect(call('POST', `${BITCOIN}/submit`, signed)).resolves.toMatchObject(required);
     // The assertion of the other payment, of a Spark send, of a login, and a malformed one.
-    const forOther = await confirm('bitcoin', other.prepareId);
     await expect(call('POST', `${BITCOIN}/submit`, { ...signed, confirmation: forOther })).resolves.toMatchObject({
       status: 400,
       body: { code: 'ChallengeInvalid' },
@@ -389,19 +399,17 @@ describe('payment confirmation over HTTP (Postgres)', () => {
       status: 202,
       body: { status: 'queued', alreadySubmitted: true },
     });
-    // A valid assertion is not used up by a request that is refused for another reason: the other payment waits for
-    // the first one, and its assertion still confirms it afterwards.
+    // A valid assertion is not used up by a request that is refused for another reason: the other payment was released
+    // by the newer prepare, so its submit answers 410 under the lock, and its challenge is still stored.
     const signedOther = { prepareId: other.prepareId, transactionHex: signedHex(other), confirmation: forOther };
     await expect(call('POST', `${BITCOIN}/submit`, signedOther)).resolves.toMatchObject({
-      status: 409,
-      body: { code: 'PaymentUnresolved' },
+      status: 410,
+      body: { code: 'PrepareExpired' },
     });
-    await owner.query(`UPDATE btc_outgoing_transaction SET status = 'broadcast'`);
-    await expect(call('POST', `${BITCOIN}/submit`, signedOther)).resolves.toMatchObject({
-      status: 202,
-      body: { prepareId: other.prepareId, alreadySubmitted: false },
-    });
-    expect(await outgoing()).toBe(2);
+    expect(
+      await owner.query(`SELECT 1 AS "stored" FROM "passkey_challenge" WHERE "id" = $1`, [forOther.challengeId]),
+    ).toEqual([{ stored: 1 }]);
+    expect(await outgoing()).toBe(1);
   });
 
   it('accepts one assertion for one signature, only from the session that began it, and none of another account', async () => {
