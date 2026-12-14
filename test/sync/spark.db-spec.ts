@@ -484,4 +484,55 @@ describe('Spark sync statements as wallet_sync (step S2)', () => {
       expect(new Set(window.slice(0, 12).map((request) => request.accountId))).toEqual(new Set(accounts));
     }
   });
+
+  describe('a send of every state, asked for again with its request id', () => {
+    const STATES = [
+      'requested',
+      'prepared',
+      'signed',
+      'publishing',
+      'unknown',
+      'published',
+      'failed',
+      'refused',
+      'expired',
+    ] as const;
+    const DESTINATION = 'spark1retry';
+
+    it.each(STATES.map((status, index) => [status, index] as const))(
+      'answers the stored send while it is %s, stores no second one, and publishes nothing again',
+      async (status, index) => {
+        const account = `00000000-0000-4000-8000-0000000e${index.toString(16).padStart(4, '0')}`;
+        const requestId = `0b9d0b1c-6c1f-4d6e-9d1e-0c5c7b6a${index.toString(16).padStart(4, '0')}`;
+        await owner.query('INSERT INTO wallet_account (id) VALUES ($1)', [account]);
+        const [first] = await owner.query(
+          `INSERT INTO spark_send_request (wallet_account_id, destination, amount_sats, client_request_id, status,
+             package, signature, expires_at)
+           VALUES ($1, $2, 5, $3, $4, '{}', '{}', now() + interval '10 minutes') RETURNING id`,
+          [account, DESTINATION, requestId, status],
+        );
+        const endpoints = new SparkStore(api);
+        const request = { destination: DESTINATION, amountSats: 5, clientRequestId: requestId, fiat: null };
+        // The repeat, also twice at the same time, answers the one stored send in the state it is in.
+        const answers = await Promise.all([
+          endpoints.createSend(account, request, 10),
+          endpoints.createSend(account, request, 10),
+        ]);
+        for (const answer of answers) {
+          expect(answer).toMatchObject({ created: false, row: { id: first.id, status } });
+        }
+        expect(
+          await owner.query(`SELECT count(*)::int AS "n" FROM spark_send_request WHERE wallet_account_id = $1`, [
+            account,
+          ]),
+        ).toEqual([{ n: 1 }]);
+        // The sync service takes the send up only to prepare it (requested) or for its one publish (signed); a send
+        // that was claimed for its publish, or ended, is never offered or claimed again.
+        const offered = (await store.openSends([account])).map((send) => send.status);
+        expect(offered).toEqual(status === 'requested' || status === 'signed' ? [status] : []);
+        expect(await store.claimPublish(first.id)).toBe(status === 'signed');
+        expect(await store.claimPublish(first.id)).toBe(false);
+      },
+    );
+  });
 });
