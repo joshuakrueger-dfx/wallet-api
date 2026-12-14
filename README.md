@@ -2539,7 +2539,9 @@ confirmed in the app as before and the routes below change nothing. While it is 
 device's signature of a payment accept it only together with a fresh passkey assertion with user verification for
 exactly that payment:
 
-- `POST /v1/wallet/bitcoin/:blockchain/submit` with a signed transaction (section "`POST submit`"),
+- `POST /v1/wallet/bitcoin/:blockchain/submit` with a signed transaction (section "`POST submit`"), also for the
+  replacement that cancels a sent payment (section "Cancel a payment"): the cancel route only prepares it, its
+  signature arrives here, and `begin` takes its `prepareId` like that of any prepared payment,
 - `POST /v1/wallet/ultra/:blockchain/submit` (section "DFX Ultra"),
 - `POST /v1/wallet/spark/send/:id/signature` (section "Spark").
 
@@ -2597,7 +2599,8 @@ The three payment routes take the optional field `confirmation`: `{ challengeId,
 
 What needs no assertion, because no signature is stored: a submit without a signed transaction (the outcome of a
 prepared payment), the repeated submit of a payment that is already queued, `POST prepare`, `POST combine`,
-`POST prepare/:prepareId/cancel`, and `POST /v1/wallet/spark/send/:id/refusal`. The Bitcoin submit checks the signed
+`POST prepare/:prepareId/cancel`, `POST outgoing/:txid/cancel` (it prepares the replacement and stores no signature), and
+`POST /v1/wallet/spark/send/:id/refusal`. The Bitcoin submit checks the signed
 transaction first, so a transaction that does not fit the prepared payment answers its own code whatever the setting.
 
 The order of calls before a Bitcoin payment is sent while the setting is on: `POST prepare`; the user confirms;

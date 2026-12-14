@@ -514,6 +514,62 @@ describe('payment confirmation over HTTP (Postgres)', () => {
     expect(await sendStatus(third)).toBe('prepared');
   });
 
+  describe('the replacement that cancels a sent payment (feature bitcoinCancel)', () => {
+    /** Sends a payment (with the assertion it needs while the setting is on) and prepares its cancellation. */
+    async function cancellation(withSetting: boolean): Promise<any> {
+      const payment = await prepare();
+      const confirmation = withSetting ? await confirm('bitcoin', payment.prepareId) : undefined;
+      const sent = await call('POST', `${BITCOIN}/submit`, {
+        prepareId: payment.prepareId,
+        transactionHex: signedHex(payment),
+        confirmation,
+      });
+      expect(sent).toMatchObject({ status: 202, body: { status: 'queued' } });
+      await owner.query(`UPDATE btc_outgoing_transaction SET status = 'broadcast'`);
+      // The cancel route only prepares: it stores the unsigned replacement and no signature, so it asks for nothing.
+      const prepared = await call('POST', `${BITCOIN}/outgoing/${sent.body.txid}/cancel`, {});
+      expect(prepared.status).toBe(201);
+      expect(await outgoing()).toBe(1);
+      return prepared.body;
+    }
+
+    it('is queued only with an assertion for exactly that replacement while the setting is on', async () => {
+      await setSetting(true);
+      const replacement = await cancellation(true);
+      const signed = { prepareId: replacement.prepareId, transactionHex: signedHex(replacement) };
+      await expect(call('POST', `${BITCOIN}/submit`, signed)).resolves.toMatchObject(required);
+      // The assertion of another payment of the account does not confirm the replacement.
+      const send = await preparedSend();
+      const forSend = await confirm('spark', send);
+      await expect(call('POST', `${BITCOIN}/submit`, { ...signed, confirmation: forSend })).resolves.toMatchObject({
+        status: 400,
+        body: { code: 'ChallengeInvalid' },
+      });
+      expect(await outgoing()).toBe(1);
+      // Begin accepts the id of the replacement like the id of any prepared payment.
+      const confirmation = await confirm('bitcoin', replacement.prepareId);
+      await expect(call('POST', `${BITCOIN}/submit`, { ...signed, confirmation })).resolves.toMatchObject({
+        status: 202,
+        body: { prepareId: replacement.prepareId, alreadySubmitted: false },
+      });
+      expect(await outgoing()).toBe(2);
+      expect(
+        await owner.query(`SELECT 1 FROM "passkey_challenge" WHERE "id" = $1`, [confirmation.challengeId]),
+      ).toEqual([]);
+    });
+
+    it('is queued without an assertion while the setting is off', async () => {
+      const replacement = await cancellation(false);
+      await expect(
+        call('POST', `${BITCOIN}/submit`, {
+          prepareId: replacement.prepareId,
+          transactionHex: signedHex(replacement),
+        }),
+      ).resolves.toMatchObject({ status: 202, body: { prepareId: replacement.prepareId, alreadySubmitted: false } });
+      expect(await outgoing()).toBe(2);
+    });
+  });
+
   it('asks for nothing again once the setting is switched off', async () => {
     await setSetting(true);
     await setSetting(false);
