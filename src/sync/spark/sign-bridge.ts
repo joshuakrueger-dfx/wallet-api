@@ -1,5 +1,6 @@
 import { types } from 'node:util';
 import { SPARK_IDENTITY_PROOF_TITLE } from '../../spark/spark-session';
+import { SPARK_LIMITS } from '../../spark/spark.service';
 import type { Queryable } from '../database';
 import { claimSigningPayload } from './claim-payload';
 import { decodeSparkValue, encodeSparkValue } from './spark-codec';
@@ -323,8 +324,20 @@ export const SIGN_MESSAGE_REFUSAL = 'sign-message';
 /** The refusal code of a request whose bytes to sign are a message of an LNURL server. */
 export const LNURL_MESSAGE_REFUSAL = 'lnurl-message';
 
-/** How many claim signing payloads of one wallet wait for their `signMessage`; the oldest is dropped first. */
+/**
+ * How many claim signing payloads of one wallet wait for their `signMessage`; the oldest is dropped first. The device
+ * keeps the same number of open claims (`@dfx.swiss/wallet`), so neither side holds a message the other has dropped
+ * for longer than one claim.
+ */
 export const MAX_OPEN_CLAIM_PAYLOADS = 16;
+
+/**
+ * The longest claim signing payload that is opened, in bytes: the largest answer wallet-api stores
+ * (`SPARK_LIMITS.maxAnswerBytes`). The payload is built from the packages of a stored answer, so it is shorter than
+ * that answer as JSON; a longer one cannot come from an answer the endpoints accepted, and no `signMessage` is
+ * forwarded for it. The device bounds the message it signs the same way.
+ */
+export const MAX_CLAIM_MESSAGE_BYTES = SPARK_LIMITS.maxAnswerBytes;
 
 /**
  * The jobs in which the sync service claims a transfer: a sync (`claim`) and a send, whose leaf swap ends with the
@@ -540,7 +553,7 @@ export function proxySigners(
       const answer = await bridge.call(accountId, current, 'spark', method, args);
       if (typeof claimed === 'string' && CLAIM_JOBS.has(current.job)) {
         const payload = claimSigningPayload(args[0], answer);
-        if (payload) {
+        if (payload && payload.length <= MAX_CLAIM_MESSAGE_BYTES) {
           openClaims.set(claimed, { payload: payload.toString('hex'), job: current });
           if (openClaims.size > MAX_OPEN_CLAIM_PAYLOADS) {
             openClaims.delete(openClaims.keys().next().value as string);

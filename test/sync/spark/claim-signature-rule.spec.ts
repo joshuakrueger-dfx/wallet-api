@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
 import {
   CLAIM_JOBS,
+  MAX_CLAIM_MESSAGE_BYTES,
   SIGN_MESSAGE_REFUSAL,
   SignBridge,
   SignJob,
   SignRefusedError,
+  SignTimeoutError,
   proxySigners,
 } from '../../../src/sync/spark/sign-bridge';
+import { SPARK_LIMITS } from '../../../src/spark/spark.service';
 import vector from './fixtures/claim-payload.json';
 
 /**
@@ -439,12 +442,112 @@ describe('the claim message of the proxy signer', () => {
     expect(open.bridge.call).not.toHaveBeenCalled();
   });
 
-  it('opens no message for a request without a transfer id in the form of a UUID', async () => {
-    const open = wallet();
-    await open.call('prepareClaim', { ...claimRequest(), transferId: 7 });
-    await open.call('prepareClaim', claimRequest('transfer-1'));
-    await open.call('prepareClaim');
-    expect(await open.sign(message())).toBe(SIGN_MESSAGE_REFUSAL);
-    expect(open.forwarded()).toEqual([]);
+  describe('a request whose transfer id is no UUID in lower case', () => {
+    // The 16 bytes a transfer id of another spelling would stand for, were its form not checked.
+    const bytesOf = (transferId: string) => Buffer.from(transferId.replace(/[^0-9a-f]/gi, ''), 'hex');
+    const messageFor = (transferId: string) => {
+      const list = fields();
+      const id = bytesOf(transferId);
+      list[2] = { name: '', bytes: uint64(id.length) };
+      list[3] = { name: '', bytes: id };
+      return join(list);
+    };
+
+    it.each([
+      ['in upper case', TRANSFER.toUpperCase()],
+      ['without dashes', TRANSFER.replace(/-/g, '')],
+      ['in braces', `{${TRANSFER}}`],
+      ['with a space before it', ` ${TRANSFER}`],
+      ['with a line end after it', `${TRANSFER}\n`],
+      ['one digit short', TRANSFER.slice(0, -1)],
+      ['one digit long', `${TRANSFER}0`],
+      ['with the dashes elsewhere', '01a26576a-3f9-7f03-8dc2-a1264c16aaad'],
+      ['that is text', 'transfer-1'],
+    ])('opens no message for an id %s, though the device answers the claim', async (_label, transferId) => {
+      const open = wallet();
+      expect(await open.call('prepareClaim', claimRequest(transferId))).toEqual(prepared());
+      // Neither the message such an id would stand for, nor the message of the id in its proper form.
+      expect(await open.sign(messageFor(transferId))).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(await open.sign(message())).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(open.forwarded()).toEqual([]);
+    });
+
+    it.each([
+      ['a number', 7],
+      ['a list', [TRANSFER]],
+      ['missing', undefined],
+    ])('opens no message for an id that is %s', async (_label, transferId) => {
+      const open = wallet();
+      await open.call('prepareClaim', { ...claimRequest(), transferId });
+      expect(await open.sign(message())).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(open.forwarded()).toEqual([]);
+    });
+
+    it('opens no message for a call without a request, and keeps the message of a proper claim', async () => {
+      const open = await claiming();
+      await open.call('prepareClaim');
+      await open.call('prepareClaim', claimRequest(TRANSFER.toUpperCase()));
+      expect(await open.sign(message())).toBe('forwarded');
+    });
+  });
+
+  describe('a claim that is prepared again and not answered', () => {
+    it.each([
+      ['the device refuses the new prepareClaim', () => new SignRefusedError('policy')],
+      ['the device does not answer the new prepareClaim', () => new SignTimeoutError()],
+    ])('has no signable message left when %s', async (_label, failure) => {
+      const open = await claiming();
+      const error = failure();
+      open.bridge.call.mockReset();
+      open.bridge.call.mockRejectedValueOnce(error);
+      await expect(open.call('prepareClaim', claimRequest())).rejects.toBe(error);
+      open.bridge.call.mockImplementation(async (...args: unknown[]) =>
+        args[3] === 'prepareClaim' ? prepared() : { bytes: [9] },
+      );
+      expect(await open.sign(message())).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(open.forwarded()).toEqual([]);
+      // The next attempt that the device answers opens its message again.
+      await open.call('prepareClaim', claimRequest());
+      expect(await open.sign(message())).toBe('forwarded');
+    });
+
+    it('keeps the message of another transfer', async () => {
+      const open = wallet();
+      await open.call('prepareClaim', claimRequest());
+      await open.call('prepareClaim', claimRequest(OTHER_TRANSFER));
+      open.bridge.call.mockRejectedValueOnce(new SignRefusedError('policy'));
+      await expect(open.call('prepareClaim', claimRequest())).rejects.toBeInstanceOf(SignRefusedError);
+      expect(await open.sign(message())).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(await open.sign(message(OTHER_TRANSFER))).toBe('forwarded');
+    });
+  });
+
+  describe('the size of a claim message', () => {
+    /** One operator whose package makes the whole message `bytes` long (104 + 80 + the package). */
+    const sized = (bytes: number): Operator[] => [[identifier(1), Buffer.alloc(bytes - 184, 7)]];
+
+    it('is bounded by the largest answer wallet-api stores', () => {
+      expect(MAX_CLAIM_MESSAGE_BYTES).toBe(SPARK_LIMITS.maxAnswerBytes);
+    });
+
+    it('forwards a message of exactly the longest length', async () => {
+      const operators = sized(MAX_CLAIM_MESSAGE_BYTES);
+      expect(message(TRANSFER, operators)).toHaveLength(MAX_CLAIM_MESSAGE_BYTES);
+      const open = wallet(() => prepared(operators));
+      await open.call('prepareClaim', claimRequest());
+      expect(await open.sign(message(TRANSFER, operators))).toBe('forwarded');
+    });
+
+    it('opens no message that is one byte longer, and drops the earlier message of the transfer all the same', async () => {
+      let operators = OPERATORS;
+      const open = wallet(() => prepared(operators));
+      await open.call('prepareClaim', claimRequest());
+      operators = sized(MAX_CLAIM_MESSAGE_BYTES + 1);
+      expect(message(TRANSFER, operators)).toHaveLength(MAX_CLAIM_MESSAGE_BYTES + 1);
+      await open.call('prepareClaim', claimRequest());
+      expect(await open.sign(message(TRANSFER, operators))).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(await open.sign(message())).toBe(SIGN_MESSAGE_REFUSAL);
+      expect(open.forwarded()).toEqual([]);
+    });
   });
 });
