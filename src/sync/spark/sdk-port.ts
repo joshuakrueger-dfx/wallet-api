@@ -93,6 +93,8 @@ export interface SdkBuilderLike {
 
 export interface SdkModule {
   defaultServerConfig(network: string): SdkConfig;
+  /** The SDK's reader of a Spark network of one's own (operators, threshold, SSP); used for a local network only. */
+  parseSparkConfig(json: string): unknown;
   defaultPostgresStorageConfig(connectionString: string): unknown;
   postgresStorage(config: unknown): unknown;
   SdkBuilder: {
@@ -117,6 +119,7 @@ export class SparkSdkLoader {
         const sdk = module as Partial<SdkModule>;
         if (
           typeof sdk.defaultServerConfig !== 'function' ||
+          typeof sdk.parseSparkConfig !== 'function' ||
           typeof sdk.postgresStorage !== 'function' ||
           typeof sdk.SdkBuilder?.newWithSigner !== 'function'
         ) {

@@ -48,6 +48,7 @@ class SignRows {
 function fakeSdkModule() {
   return {
     defaultServerConfig: (network: string) => ({ network }),
+    parseSparkConfig: (json: string) => json,
     defaultPostgresStorageConfig: (url: string) => ({ url }),
     postgresStorage: (config: unknown) => config,
     SdkBuilder: {
@@ -79,6 +80,7 @@ const CONFIG: Extract<SparkSyncConfig, { enabled: true }> = {
   enabled: true,
   network: 'mainnet',
   apiKey: 'breez-key',
+  localSparkConfig: undefined,
   storage: { kind: 'directory', path: '/var/lib/spark' },
   sessionLiveSeconds: 60,
   sessionIntervalMs: 5000,
