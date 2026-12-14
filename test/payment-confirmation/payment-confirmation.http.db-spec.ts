@@ -404,7 +404,7 @@ describe('payment confirmation over HTTP (Postgres)', () => {
     expect(await outgoing()).toBe(2);
   });
 
-  it('accepts one assertion for one signature, from any session of the account, and none of another account', async () => {
+  it('accepts one assertion for one signature, only from the session that began it, and none of another account', async () => {
     await setSetting(true);
     // Reading the outcome by the id alone stores no signature and needs no assertion (it ends the unsent payment).
     const unsent = await prepare('5000');
@@ -432,13 +432,18 @@ describe('payment confirmation over HTTP (Postgres)', () => {
       }),
     ).resolves.toMatchObject({ status: 404, body: { code: 'PasskeyCredentialNotFound' } });
     expect(await outgoing()).toBe(0);
-    // Begun in one session, handed in by another session of the same account.
+    // Begun in one session, handed in by another session of the same account: refused, and not used up.
     const second = await login(passkey);
     const confirmation = {
       challengeId: begin.body.challengeId,
       response: passkey.authenticate(begin.body.challenge),
     };
     await expect(call('POST', `${BITCOIN}/submit`, { ...signed, confirmation }, second)).resolves.toMatchObject({
+      status: 400,
+      body: { code: 'ChallengeInvalid' },
+    });
+    expect(await outgoing()).toBe(0);
+    await expect(call('POST', `${BITCOIN}/submit`, { ...signed, confirmation })).resolves.toMatchObject({
       status: 202,
       body: { alreadySubmitted: false },
     });
@@ -481,6 +486,13 @@ describe('payment confirmation over HTTP (Postgres)', () => {
     ).resolves.toMatchObject({ status: 201, body: { status: 'refused' } });
 
     const confirmation = await confirm('spark', send);
+    // Another session of the account than the one that began the assertion.
+    const second = await login(passkey);
+    await expect(call('POST', path, { signature, confirmation }, second)).resolves.toMatchObject({
+      status: 400,
+      body: { code: 'ChallengeInvalid' },
+    });
+    expect(await sendStatus(send)).toBe('prepared');
     await expect(call('POST', path, { signature, confirmation })).resolves.toMatchObject({
       status: 201,
       body: { id: send, status: 'signed' },

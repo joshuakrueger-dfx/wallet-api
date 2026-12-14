@@ -71,11 +71,13 @@ describe('BitcoinSendController', () => {
     const body = { txid: 't', prepareId: 'p', status: 'queued', alreadySubmitted: false };
     const submit = jest.fn(async () => ({ httpStatus: 202, body }));
     const { controller, limiter, submits, request, response } = setup({ submit });
+    // With the session of the request: a payment confirmation is accepted only from the session that began it.
+    const withSession = { ...request, walletSessionKey: 'session' } as AuthenticatedRequest;
     await expect(
-      controller.submit(request, 'BitcoinRegtest', { prepareId: 'p' }, response as unknown as Response),
+      controller.submit(withSession, 'BitcoinRegtest', { prepareId: 'p' }, response as unknown as Response),
     ).resolves.toBe(body);
     expect(response.statusCode).toBe(202);
-    expect(submit).toHaveBeenCalledWith('acc', 'BitcoinRegtest', { prepareId: 'p' });
+    expect(submit).toHaveBeenCalledWith('acc', 'BitcoinRegtest', { prepareId: 'p' }, 'session');
     expect(submits.take).toHaveBeenCalledWith('acc');
     expect(limiter.take).not.toHaveBeenCalled();
   });

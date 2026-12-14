@@ -880,13 +880,12 @@ The DFX feature configuration model of the DFX team rule set, and where this rep
    `replaced`, no new broadcast of the payment while its replacement is out) whatever `bitcoinCancel` says; while it is
    off no replacement can be made, and `POST submit` queues no replacement (403 `WalletFeatureDisabled`), so this
    concerns only replacements queued while it was on. Recommendation: keep it so; switching the feature off must not
-   let the sync service send a cancelled payment again. Deviation: `paymentConfirmation`
+   let the sync service send a cancelled payment again. Owner's decision of 2026-12-11: `paymentConfirmation`
    is also a request field (`confirmation`) and a stored setting that three routes which stay on read
    (`POST /v1/wallet/bitcoin/:blockchain/submit`, `POST /v1/wallet/ultra/:blockchain/submit`,
    `POST /v1/wallet/spark/send/:id/signature`): while it is off they ignore both and answer as before the feature, so
-   the setting an account switched on while it was on is not enforced then (README.md, "Payment confirmation").
-   Recommendation: keep it so; switching the feature off is the way out when the check itself fails, and it must not
-   keep a user from paying. Deviation: `GET /v1/wallet/history/:id/receipt` (on while `businessReceipts` and
+   a stored "on" of an account has no effect then and the server does not enforce it (README.md, "Payment
+   confirmation"); switching the feature off is the way out when the check itself fails. Deviation: `GET /v1/wallet/history/:id/receipt` (on while `businessReceipts` and
    `dfxHistory` are on) answers a chain entry with the chain receipt, and refuses it while `chainReceipts` is off (403
    `WalletFeatureDisabled`) or the `bitcoin` family is off (403 `WalletFamilyDisabled`) only after the session check,
    the receipt budget, the check of the query, and the read of the entry, because only the entry says whether it is a
