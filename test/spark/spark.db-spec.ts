@@ -3,7 +3,12 @@ import { DataSource } from 'typeorm';
 import { decodeSparkAddress } from '../../src/addresses/spark-address';
 import { API_ROLE, SYNC_ROLE } from '../../src/database/database-roles';
 import { SPARK_TABLES } from '../../src/migrations/1798200000000-SparkWallet';
-import { SPARK_CHANNELS, SparkStore, isOpenIdentityConflict } from '../../src/spark/spark.store';
+import {
+  SPARK_ANSWER_TOO_LARGE_CODE,
+  SPARK_CHANNELS,
+  SparkStore,
+  isOpenIdentityConflict,
+} from '../../src/spark/spark.store';
 import { VALID_SPARK_ADDRESS } from '../spark-address.fixtures';
 import { freshSchema, testDatabaseUrl } from '../sync/support/database';
 
@@ -482,6 +487,40 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       expect(await store.signRequestStatus(ACCOUNT, answered)).toEqual({ status: 'answered', expired: false });
       expect(await store.signRequestStatus(ACCOUNT, expired)).toEqual({ status: 'pending', expired: true });
       expect(await store.signRequestStatus(ACCOUNT, foreign)).toBeUndefined();
+    });
+  });
+
+  describe('a send closed for the size of its signature', () => {
+    it('ends failed with answer-too-large, as a refused sign request ends it; every other code ends it refused', async () => {
+      const account = '00000000-0000-4000-8000-0000000000f6';
+      await owner.query('INSERT INTO wallet_account (id) VALUES ($1)', [account]);
+      const [tooLarge, declined, resembling, unprepared] = await owner.query(
+        `INSERT INTO spark_send_request (wallet_account_id, destination, status, package, expires_at)
+         VALUES ($1, 'sp1a', 'prepared', '{}', now() + interval '10 minutes'),
+                ($1, 'sp1b', 'prepared', '{}', now() + interval '10 minutes'),
+                ($1, 'sp1c', 'prepared', '{}', now() + interval '10 minutes'),
+                ($1, 'sp1d', 'requested', NULL, NULL) RETURNING id`,
+        [account],
+      );
+      expect(SPARK_ANSWER_TOO_LARGE_CODE).toBe('answer-too-large');
+      expect(await store.refuseSend(account, tooLarge.id, 'answer-too-large')).toBe(true);
+      expect(await store.send(account, tooLarge.id)).toMatchObject({ status: 'failed', errorCode: 'answer-too-large' });
+      // It is closed: a second close, with whatever code, changes nothing.
+      expect(await store.refuseSend(account, tooLarge.id, 'user-declined')).toBe(false);
+      expect(await store.signSend(account, tooLarge.id, {})).toBe(false);
+      expect(await store.send(account, tooLarge.id)).toMatchObject({ status: 'failed', errorCode: 'answer-too-large' });
+      // Only that one code: any other, also one that resembles it, ends the send refused.
+      expect(await store.refuseSend(account, declined.id, 'user-declined')).toBe(true);
+      expect(await store.send(account, declined.id)).toMatchObject({ status: 'refused', errorCode: 'user-declined' });
+      expect(await store.refuseSend(account, resembling.id, 'answer-too-large-x')).toBe(true);
+      expect(await store.send(account, resembling.id)).toMatchObject({
+        status: 'refused',
+        errorCode: 'answer-too-large-x',
+      });
+      // As before, only a prepared send is closed, and only by its account.
+      expect(await store.refuseSend(account, unprepared.id, 'answer-too-large')).toBe(false);
+      expect(await store.refuseSend(OTHER, tooLarge.id, 'answer-too-large')).toBe(false);
+      expect(await store.send(account, unprepared.id)).toMatchObject({ status: 'requested', errorCode: null });
     });
   });
 

@@ -1,6 +1,7 @@
 import { types } from 'node:util';
 import { SPARK_IDENTITY_PROOF_TITLE } from '../../spark/spark-session';
 import { SPARK_LIMITS } from '../../spark/spark.service';
+import { SPARK_ANSWER_TOO_LARGE_CODE } from '../../spark/spark.store';
 import type { Queryable } from '../database';
 import { decodeSparkValue, encodeSparkValue } from './spark-codec';
 import type { SdkSignerObject } from './sdk-port';
@@ -227,7 +228,7 @@ export const LEAF_LIMIT_REFUSAL = 'leaf-limit';
  * The refusal code of a device whose answer wallet-api did not store because it was too large (413
  * `SparkAnswerTooLarge`): the device refuses the sign request with it instead of sending the answer again.
  */
-export const ANSWER_TOO_LARGE_REFUSAL = 'answer-too-large';
+export const ANSWER_TOO_LARGE_REFUSAL = SPARK_ANSWER_TOO_LARGE_CODE;
 
 /** The signer calls whose request names the leaves it covers (`leaves` of the first argument). */
 const LEAF_METHODS = new Set<string>(['prepareClaim', 'prepareTransfer']);

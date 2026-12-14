@@ -284,7 +284,10 @@ export class SparkService {
     return this.send(accountId, id);
   }
 
-  /** Closes a prepared send the device will not sign; `code` is the device's reason, never free text. */
+  /**
+   * Closes a prepared send the device will not sign; `code` is the device's reason, never free text. The send ends
+   * `refused`, or `failed` for the code `answer-too-large` (`SparkStore.refuseSend`).
+   */
   async refuseSend(accountId: string, id: string, code: string) {
     if (!(await this.store.refuseSend(accountId, id, code))) {
       await this.failedSendClose(accountId, id);

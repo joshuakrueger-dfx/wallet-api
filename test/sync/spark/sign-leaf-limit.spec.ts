@@ -1,4 +1,5 @@
 import { SPARK_LIMITS } from '../../../src/spark/spark.service';
+import { SPARK_ANSWER_TOO_LARGE_CODE } from '../../../src/spark/spark.store';
 import {
   ANSWER_TOO_LARGE_REFUSAL,
   LEAF_LIMIT_REFUSAL,
@@ -132,6 +133,11 @@ describe('the leaf cap of the proxy signer', () => {
   it('counts the leaves of a request', () => {
     expect(signLeafCount(request(0))).toBe(0);
     expect(signLeafCount(request(3))).toBe(3);
+  });
+
+  it('shares the code of a refusal for size with the endpoints, which end a send closed with it the same way', () => {
+    expect(ANSWER_TOO_LARGE_REFUSAL).toBe(SPARK_ANSWER_TOO_LARGE_CODE);
+    expect(ANSWER_TOO_LARGE_REFUSAL).toBe('answer-too-large');
   });
 
   it('tells the wallet of a refusal of the device with its code, and still throws it', async () => {
