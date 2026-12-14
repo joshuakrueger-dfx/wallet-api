@@ -4,6 +4,7 @@ import { SessionAccountService } from '../../src/auth/session-account.service';
 import { SessionGuard } from '../../src/auth/session.guard';
 import { WalletExceptionFilter } from '../../src/common/wallet-exception.filter';
 import { WalletFamilies } from '../../src/config/wallet-families';
+import { DESTINATION_REQUESTS_PER_WINDOW, DestinationLimiter } from '../../src/destination/destination-limiter';
 import { SparkFamilyGuard } from '../../src/spark/spark-family.guard';
 import { SparkIdentityProof, SparkIdentityProofs } from '../../src/spark/spark-identity-proof';
 import { SparkController } from '../../src/spark/spark.controller';
@@ -52,6 +53,7 @@ async function start(
       { provide: SparkService, useValue: service },
       SessionGuard,
       SparkFamilyGuard,
+      DestinationLimiter,
     ],
   }).compile();
   const app = moduleRef.createNestApplication();
@@ -59,7 +61,11 @@ async function start(
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: false }));
   app.useGlobalFilters(new WalletExceptionFilter());
   await app.listen(0, '127.0.0.1');
-  return { app, baseUrl: (await app.getUrl()).replace('[::1]', '127.0.0.1') };
+  return {
+    app,
+    baseUrl: (await app.getUrl()).replace('[::1]', '127.0.0.1'),
+    budget: moduleRef.get(DestinationLimiter),
+  };
 }
 
 // Every row has three values: with fewer values than parameters, Jest would pass a `done` callback as the body.
@@ -444,5 +450,74 @@ describe('Spark routes while the spark family is on', () => {
     expect(service.createSend).not.toHaveBeenCalled();
     expect(service.signSend).not.toHaveBeenCalled();
     expect(service.refuseSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('the budget of POST /v1/wallet/spark/send', () => {
+  const SEND = { destination: 'lnbc1', amountSats: 5 };
+  let app: INestApplication;
+  let baseUrl: string;
+  let budget: DestinationLimiter;
+  let service: FakeService;
+  let account: string;
+  const accounts = { requireAccountId: jest.fn(async () => account) };
+
+  beforeEach(async () => {
+    account = ACCOUNT;
+    service = fakeService();
+    ({ app, baseUrl, budget } = await start(allFamiliesOn(), service, accounts));
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it('is the budget of the destination check: the request after the last one answers 429 and stores nothing', async () => {
+    for (let taken = 0; taken < DESTINATION_REQUESTS_PER_WINDOW; taken++) {
+      expect((await request(baseUrl, 'POST', '/v1/wallet/spark/send', SEND)).status).toBe(201);
+    }
+    const refused = await request(baseUrl, 'POST', '/v1/wallet/spark/send', SEND);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ code: 'DestinationRateLimited' });
+    expect(service.createSend).toHaveBeenCalledTimes(DESTINATION_REQUESTS_PER_WINDOW);
+  });
+
+  it('is shared with the destination check: what that route took is gone for a send', async () => {
+    for (let taken = 0; taken < DESTINATION_REQUESTS_PER_WINDOW; taken++) {
+      budget.take(ACCOUNT);
+    }
+    const refused = await request(baseUrl, 'POST', '/v1/wallet/spark/send', SEND);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ code: 'DestinationRateLimited' });
+    expect(service.createSend).not.toHaveBeenCalled();
+  });
+
+  it('counts a repeat with a request id as well', async () => {
+    const repeat = { ...SEND, clientRequestId: '0b9d0b1c-6c1f-4d6e-9d1e-0c5c7b6a5f01' };
+    for (let taken = 0; taken < DESTINATION_REQUESTS_PER_WINDOW; taken++) {
+      await request(baseUrl, 'POST', '/v1/wallet/spark/send', repeat);
+    }
+    expect((await request(baseUrl, 'POST', '/v1/wallet/spark/send', repeat)).status).toBe(429);
+  });
+
+  it('is per account, and no other Spark route takes from it', async () => {
+    for (let taken = 0; taken < DESTINATION_REQUESTS_PER_WINDOW; taken++) {
+      budget.take(ACCOUNT);
+    }
+    for (const [method, path, body] of ROUTES.filter(([, path]) => path !== '/v1/wallet/spark/send')) {
+      expect([method, path, (await request(baseUrl, method, path, body)).status]).not.toEqual([method, path, 429]);
+    }
+    account = 'account-2';
+    expect((await request(baseUrl, 'POST', '/v1/wallet/spark/send', SEND)).status).toBe(201);
+  });
+
+  it('is taken after the session and the body check: a request refused before uses nothing', async () => {
+    accounts.requireAccountId.mockRejectedValueOnce(new Error('no session'));
+    expect((await request(baseUrl, 'POST', '/v1/wallet/spark/send', SEND)).status).not.toBe(201);
+    expect((await request(baseUrl, 'POST', '/v1/wallet/spark/send', { destination: 7 })).status).toBe(400);
+    for (let taken = 0; taken < DESTINATION_REQUESTS_PER_WINDOW; taken++) {
+      expect((await request(baseUrl, 'POST', '/v1/wallet/spark/send', SEND)).status).toBe(201);
+    }
+    expect((await request(baseUrl, 'POST', '/v1/wallet/spark/send', SEND)).status).toBe(429);
   });
 });

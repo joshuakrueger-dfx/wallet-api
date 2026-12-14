@@ -12,10 +12,10 @@ import { SparkSdkLoader } from './sdk-port';
 import { SignBridge, SignRequestStore } from './sign-bridge';
 import { SparkChainService } from './spark-chain-service';
 import { readSparkSyncConfig } from './spark-config';
-import { SparkSyncStore } from './spark-store';
+import { SPARK_SEND_RETENTION_MS, SparkSyncStore } from './spark-store';
 import { SparkWallets } from './spark-wallets';
 
-/** Closed sign requests are purged once an hour. */
+/** Closed sign requests and final sends past their age are purged once an hour. */
 export const SPARK_PURGE_INTERVAL_MS = 3_600_000;
 
 export const SPARK_JOBS = {
@@ -86,7 +86,14 @@ export function sparkModule(deps: SparkModuleDependencies = { loader: new SparkS
             await wallets.requests();
           },
         },
-        { name: SPARK_JOBS.purge, intervalMs: SPARK_PURGE_INTERVAL_MS, run: () => signRequests.purge() },
+        {
+          name: SPARK_JOBS.purge,
+          intervalMs: SPARK_PURGE_INTERVAL_MS,
+          run: async () => {
+            await signRequests.purge();
+            await store.purgeSends(SPARK_SEND_RETENTION_MS);
+          },
+        },
       ],
       start: async () => {
         listener.start();

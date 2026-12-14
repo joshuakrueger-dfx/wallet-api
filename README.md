@@ -381,27 +381,28 @@ lookup), then the session (401 without a valid session), then body and parameter
 
 Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, and validation errors:
 
-| Code                          | Status | When                                                                                        |
-| ----------------------------- | ------ | ------------------------------------------------------------------------------------------- |
-| `SparkAddressMissing`         | 409    | the account has no stored Spark address, so no session can be started                       |
-| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                              |
-| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                       |
-| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails      |
-| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                       |
-| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                      |
-| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                                |
-| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step     |
-| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                        |
-| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                    |
-| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                          |
-| `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice             |
-| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                     |
-| `SparkAmountConflict`         | 400    | a send with `amountSats` and `amountFiat` at once                                           |
-| `SparkAmountInvalid`          | 400    | `amountFiat` is malformed, or is worth more than all bitcoin at the current price           |
-| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet; `sendId` names it   |
-| `SparkInvoiceExpired`         | 410    | the invoice of a new send, or of a send to renew, has expired                               |
-| `SparkRequestIdConflict`      | 409    | `clientRequestId` belongs to a send of the account with another destination or amount       |
-| `PricesNotSynced`             | 503    | `amountFiat` without a price of the last 60 seconds for its currency (the code of "Prices") |
+| Code                          | Status | When                                                                                         |
+| ----------------------------- | ------ | -------------------------------------------------------------------------------------------- |
+| `SparkAddressMissing`         | 409    | the account has no stored Spark address, so no session can be started                        |
+| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                               |
+| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                        |
+| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails       |
+| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                        |
+| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                       |
+| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                                 |
+| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step      |
+| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                         |
+| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                     |
+| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                           |
+| `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice              |
+| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                      |
+| `SparkAmountConflict`         | 400    | a send with `amountSats` and `amountFiat` at once                                            |
+| `SparkAmountInvalid`          | 400    | `amountFiat` is malformed, or is worth more than all bitcoin at the current price            |
+| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet; `sendId` names it    |
+| `SparkInvoiceExpired`         | 410    | the invoice of a new send, or of a send to renew, has expired                                |
+| `SparkRequestIdConflict`      | 409    | `clientRequestId` belongs to a send of the account with another destination or amount        |
+| `DestinationRateLimited`      | 429    | `POST send`: the account used its 60 requests of the last minute (shared with "Destination") |
+| `PricesNotSynced`             | 503    | `amountFiat` without a price of the last 60 seconds for its currency (the code of "Prices")  |
 
 ### Spark sends
 
@@ -442,8 +443,10 @@ first request with an id stores the send. Every later request of the same accoun
 then checked neither against the clock (an invoice that has expired since) nor against the price nor against the open
 cap. The same amount means the same `amountSats` (or none in both), or the same `amountFiat` (`"10.5"` equals
 `"10.50"`, the currency must match; the sats were fixed by the first request). The same id with another destination or
-amount answers 409 `SparkRequestIdConflict`. Ids are compared in lower case and are unique per account, for good: an
-id is never free again. Two requests with one id at the same time store one send. A send without an id is never taken
+amount answers 409 `SparkRequestIdConflict`. Ids are compared in lower case and are unique per account for as long as
+their send is stored: while the send is not final, whatever its age, and for 30 days after it became final ("Cleanup"
+below). After that the id is free again, and a request with it stores a new send, so a device must not repeat a
+request whose send it has not seen for 30 days. Two requests with one id at the same time store one send. A send without an id is never taken
 for another one.
 
 **An invoice that has expired** (its timestamp plus its expiry, section "Destination") answers 410
@@ -542,6 +545,18 @@ with a signature is therefore never prepared again, and nothing is published twi
 write only `status`, `signature`, `signed_at`, `error_code`, and `updated_at` of a send, and may newly insert
 `client_request_id` and the four fiat columns.
 
+**Budget.** `POST /v1/wallet/spark/send` takes from the budget of the destination check (section "Destination"): 60
+requests per wallet account and minute for both routes together, in each running instance. The request after the last
+one answers 429 `DestinationRateLimited` and stores nothing. The budget is taken after the family check, the session
+check and the JSON type check, also by a repeat with a known `clientRequestId`.
+
+**Cleanup.** The job `spark.purge` of the sync service removes a send 30 days after it became final (`published`,
+`failed`, `refused`, `expired`); it runs once an hour. A send that is not final (`requested`, `prepared`, `signed`,
+`publishing`, `unknown`) is never removed, whatever its age. Until then `GET send/:id` answers the send and its
+`clientRequestId` stays taken; `GET sends` answers a final send for its first 24 hours. After the removal
+`GET send/:id` and `POST send/:id/renew` answer 404 `SparkRequestNotFound`, and the payment of a published send stays in
+`GET /v1/wallet/spark/payments`.
+
 `GET /v1/wallet/spark/sends` lists the sends of the account, from the database only, so the device needs no storage
 of its own for an unfinished payment (owner decision of 2026-12-11: that logic belongs in this service). After a
 restart, or on another device of the account, the client reads the list and goes on with each send by its `status`; it
@@ -592,7 +607,8 @@ The route is behind the feature switch `destinationCheck` of `walletFeatures` (`
 **Guard order:** the feature switch first (403 `WalletFeatureDisabled` while it is off, before the session check), then
 the session (401 `SessionRequired` without one, 401 `SessionInvalid` for one that is not live), then the JSON type
 check of the body (400 `BadRequest`), then the budget of the account (429 `DestinationRateLimited`: 60 requests per
-account and minute in each running instance, refusals included), then the classification. The route belongs to no
+account and minute in each running instance, refusals included; `POST /v1/wallet/spark/send` takes from the same
+budget), then the classification. The route belongs to no
 wallet family: it answers while `bitcoin` or `spark` is off.
 
 Request:

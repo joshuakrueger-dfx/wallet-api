@@ -59,7 +59,10 @@ describe('Spark module of the sync service', () => {
       expect.stringContaining('UPDATE "spark_send_request" SET "status" = \'failed\''),
       expect.stringContaining('UPDATE "spark_receive_request" SET "status" = \'failed\''),
       expect.stringContaining('DELETE FROM "spark_sign_request"'),
+      expect.stringContaining('DELETE FROM "spark_send_request"'),
     ]);
+    // The purge job removes the final sends that are older than their age, 30 days.
+    expect(db.calls[db.calls.length - 1].params).toEqual([30 * 24 * 60 * 60]);
     await module.stop?.();
     expect(loader.load).not.toHaveBeenCalled();
   });

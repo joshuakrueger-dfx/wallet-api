@@ -16,6 +16,7 @@ import {
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { AuthenticatedRequest, SessionGuard } from '../auth/session.guard';
+import { DestinationLimiter } from '../destination/destination-limiter';
 import { SparkFamilyGuard } from './spark-family.guard';
 import {
   AnswerSignRequestDto,
@@ -43,7 +44,11 @@ import { SparkService } from './spark.service';
 @UseGuards(SparkFamilyGuard, SessionGuard)
 @Controller('wallet/spark')
 export class SparkController {
-  constructor(private readonly spark: SparkService) {}
+  constructor(
+    private readonly spark: SparkService,
+    // The budget of the destination check: creating a send takes from it (`createSend`).
+    private readonly budget: DestinationLimiter,
+  ) {}
 
   @Post('identity-challenge')
   identityChallenge(@Req() request: AuthenticatedRequest, @Body() dto: SparkIdentityChallengeDto) {
@@ -122,6 +127,10 @@ export class SparkController {
 
   @Post('send')
   createSend(@Req() request: AuthenticatedRequest, @Body() dto: CreateSparkSendDto) {
+    // After the family check, the session check and the JSON type check, before anything is decoded or stored: the
+    // budget the account shares with `POST /v1/wallet/destination` (429 `DestinationRateLimited`). A repeat with a
+    // known `clientRequestId` takes from it too; it answers the stored send and stores nothing.
+    this.budget.take(request.walletAccountId as string);
     return this.spark.createSend(request.walletAccountId as string, dto);
   }
 

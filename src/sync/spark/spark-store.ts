@@ -39,6 +39,13 @@ export type SendRequest = {
 
 const sats = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
 
+/**
+ * How long a send is kept after it became final (`purgeSends`): 30 days. The send list of the endpoints answers a final
+ * send for 24 hours (`SPARK_LIMITS.listedFinalSeconds`), `GET spark/send/:id` and the request id of the device
+ * (`clientRequestId`) for as long as the row exists, so this is also how long a request id stays taken.
+ */
+export const SPARK_SEND_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 /** Open requests read per run of `spark.requests`. */
 export const SPARK_REQUEST_WINDOW = 100;
 /** Open requests of one account read per run: the open cap of the endpoints (`SPARK_LIMITS.maxOpenRequests`). */
@@ -300,6 +307,24 @@ export class SparkSyncStore {
        ${matching} AND p."status" = 'failed'`,
       [accountId],
     );
+  }
+
+  /**
+   * Removes the sends that are final (`published`, `failed`, `refused`, `expired`) and became so more than
+   * `retentionMs` ago; returns how many. A final send no longer changes, so `updated_at` is when it became final. A
+   * send that may still go out or whose outcome is not known (`requested`, `prepared`, `signed`, `publishing`,
+   * `unknown`) is never removed, whatever its age: its row is what keeps a second payment of it from being made. The
+   * payment of a published send stays in `spark_payment`.
+   */
+  async purgeSends(retentionMs: number): Promise<number> {
+    const rows = await this.db.query(
+      `DELETE FROM "spark_send_request"
+       WHERE "status" IN ('published', 'failed', 'refused', 'expired')
+         AND "updated_at" < now() - make_interval(secs => $1)
+       RETURNING "id"`,
+      [retentionMs / 1000],
+    );
+    return rows.length;
   }
 
   /** The ids of the account's payments stored as pending: a sync reads them again until their status is final. */

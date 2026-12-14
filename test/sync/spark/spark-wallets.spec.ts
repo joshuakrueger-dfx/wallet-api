@@ -163,6 +163,7 @@ function setup(
     upsertPayments: jest.fn(async () => undefined),
     finalPaymentIds: jest.fn(async () => new Set<string>()),
     pendingPaymentIds: jest.fn(async () => new Set<string>()),
+    purgeSends: jest.fn(async () => 0),
     openReceives: jest.fn(async () => []),
     finishReceive: jest.fn(async () => undefined),
     openSends: jest.fn(async () => []),

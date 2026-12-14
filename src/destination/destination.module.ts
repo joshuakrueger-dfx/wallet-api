@@ -14,5 +14,7 @@ import { DestinationService } from './destination.service';
   imports: [AuthModule, WalletConfigModule],
   controllers: [DestinationController],
   providers: [DestinationService, DestinationLimiter, WalletFeatureGuard],
+  // The budget is shared with `POST /v1/wallet/spark/send` (SparkController.createSend).
+  exports: [DestinationLimiter],
 })
 export class DestinationModule {}

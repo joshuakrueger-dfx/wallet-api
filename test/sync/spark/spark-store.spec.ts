@@ -1,4 +1,4 @@
-import { SparkSyncStore } from '../../../src/sync/spark/spark-store';
+import { SPARK_SEND_RETENTION_MS, SparkSyncStore } from '../../../src/sync/spark/spark-store';
 import { RecordingDb } from '../support/fakes';
 
 const ACCOUNT = '00000000-0000-4000-8000-0000000000a1';
@@ -119,6 +119,18 @@ describe('SparkSyncStore (statements; the grants are checked in spark.db-spec.ts
       [600],
       [600],
     ]);
+  });
+
+  it('removes only final sends, by the time they became final, and answers how many', async () => {
+    const db = new RecordingDb(() => [{ id: 's1' }, { id: 's2' }]);
+    await expect(new SparkSyncStore(db).purgeSends(SPARK_SEND_RETENTION_MS)).resolves.toBe(2);
+    expect(SPARK_SEND_RETENTION_MS).toBe(30 * 24 * 60 * 60 * 1000);
+    expect(db.calls).toHaveLength(1);
+    const sql = db.calls[0].sql.replace(/\s+/g, ' ');
+    expect(sql).toContain('DELETE FROM "spark_send_request"');
+    expect(sql).toContain(`"status" IN ('published', 'failed', 'refused', 'expired')`);
+    expect(sql).toContain('"updated_at" < now() - make_interval(secs => $1)');
+    expect(db.calls[0].params).toEqual([30 * 24 * 60 * 60]);
   });
 
   it('answers which packages may still be signed or published', async () => {

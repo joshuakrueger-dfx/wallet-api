@@ -663,7 +663,8 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   stopped (from the newest page again after each open; at most 20 pages of 50 per sync); `spark.requests`
   expires overdue sign requests, packages and requests without a session, creates invoices and addresses, prepares send
   packages (`buildUnsignedTransferPackage`) and publishes the ones the device signed (`publishSignedTransferPackage`);
-  `spark.purge` removes closed sign requests after a day. Errors are stored as short codes, never as SDK text. The
+  `spark.purge` removes closed sign requests after a day and final sends (`published`, `failed`, `refused`, `expired`)
+  30 days after they became final (`SPARK_SEND_RETENTION_MS`; a send that is not final is never removed). Errors are stored as short codes, never as SDK text. The
   database listener runs `spark.sessions` on `spark_session` and `spark.requests` on `spark_receive` and `spark_send`.
 - **Publishing once.** A signed send is claimed (`publishing`) before its package goes to the operators and is never
   published again. Any error of the publish, and a publish that a stop interrupted, leaves it `unknown`: the SDK's

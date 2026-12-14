@@ -5,7 +5,7 @@ import { SparkStore } from '../../src/spark/spark.store';
 import { SyncDatabase } from '../../src/sync/database';
 import { SignBridge, SignRequestStore } from '../../src/sync/spark/sign-bridge';
 import { SparkChainService } from '../../src/sync/spark/spark-chain-service';
-import { SparkSyncStore } from '../../src/sync/spark/spark-store';
+import { SPARK_SEND_RETENTION_MS, SparkSyncStore } from '../../src/sync/spark/spark-store';
 import { freshSchema, testDatabaseUrl } from './support/database';
 
 const ACCOUNT = '00000000-0000-4000-8000-0000000000a1';
@@ -483,5 +483,97 @@ describe('Spark sync statements as wallet_sync (step S2)', () => {
       // In turns: the oldest request of every account first, the victim's among them.
       expect(new Set(window.slice(0, 12).map((request) => request.accountId))).toEqual(new Set(accounts));
     }
+  });
+
+  describe('the purge of final sends', () => {
+    const FINAL = ['published', 'failed', 'refused', 'expired'];
+    const UNFINISHED = ['requested', 'prepared', 'signed', 'publishing', 'unknown'];
+    const LIMITS = { unfinished: 50, final: 20, finalSeconds: 24 * 60 * 60 };
+    let serial = 0;
+
+    async function account(): Promise<string> {
+      const id = `00000000-0000-4000-8000-0000000d${(++serial).toString(16).padStart(4, '0')}`;
+      await owner.query('INSERT INTO wallet_account (id) VALUES ($1)', [id]);
+      return id;
+    }
+
+    /** A send in `status` that was last changed `age` ago (a Postgres interval), with an optional request id. */
+    async function send(accountId: string, status: string, age: string, clientRequestId: string | null = null) {
+      const [row] = await owner.query(
+        `INSERT INTO spark_send_request (wallet_account_id, destination, amount_sats, status, client_request_id,
+           created_at, requested_at, updated_at)
+         VALUES ($1, 'sp1destination', 5, $2, $3, now() - $4::interval, now() - $4::interval, now() - $4::interval)
+         RETURNING id`,
+        [accountId, status, clientRequestId, age],
+      );
+      return row.id as string;
+    }
+
+    const stored = async (accountId: string): Promise<string[]> =>
+      (
+        await owner.query(`SELECT status FROM spark_send_request WHERE wallet_account_id = $1 ORDER BY status`, [
+          accountId,
+        ])
+      ).map((row: { status: string }) => row.status);
+
+    it('removes, as wallet_sync, exactly the final sends that became final more than 30 days ago', async () => {
+      const id = await account();
+      for (const status of [...FINAL, ...UNFINISHED]) {
+        await send(id, status, '30 days 1 hour');
+      }
+      for (const status of FINAL) {
+        await send(id, status, '29 days 23 hours');
+      }
+      expect(await store.purgeSends(SPARK_SEND_RETENTION_MS)).toBe(FINAL.length);
+      // Every unfinished send stays whatever its age; of the final ones, those inside the 30 days.
+      expect(await stored(id)).toEqual([...UNFINISHED, ...FINAL].sort());
+      expect(await store.purgeSends(SPARK_SEND_RETENTION_MS)).toBe(0);
+    });
+
+    it('keeps every send the list of the endpoints answers: unfinished ones, and final ones of the last 24 hours', async () => {
+      const id = await account();
+      const endpoints = new SparkStore(api);
+      const recent = await Promise.all(FINAL.map((status) => send(id, status, '23 hours')));
+      const open = await Promise.all(UNFINISHED.map((status) => send(id, status, '40 days')));
+      const old = await send(id, 'published', '31 days');
+      const listed = async () => (await endpoints.listSends(id, false, LIMITS)).map((row) => row.id).sort();
+      const before = await listed();
+      expect(before).toEqual([...recent, ...open].sort());
+      expect(await store.purgeSends(SPARK_SEND_RETENTION_MS)).toBe(1);
+      expect(await listed()).toEqual(before);
+      expect(await endpoints.send(id, old)).toBeUndefined();
+      expect(await endpoints.send(id, recent[0])).toBeDefined();
+    });
+
+    it('keeps a request id taken while its send is stored, and frees it with the purge', async () => {
+      const id = await account();
+      const endpoints = new SparkStore(api);
+      const requestId = '0b9d0b1c-6c1f-4d6e-9d1e-0c5c7b6a5f01';
+      const request = { destination: 'sp1destination', amountSats: 5, clientRequestId: requestId, fiat: null };
+      const first = await send(id, 'published', '29 days', requestId);
+      // Inside the 30 days the id answers its send and stores nothing.
+      expect(await store.purgeSends(SPARK_SEND_RETENTION_MS)).toBe(0);
+      expect(await endpoints.createSend(id, request, 10)).toMatchObject({ created: false, row: { id: first } });
+      await owner.query(`UPDATE spark_send_request SET updated_at = now() - interval '31 days' WHERE id = $1`, [first]);
+      expect(await store.purgeSends(SPARK_SEND_RETENTION_MS)).toBe(1);
+      // After the purge the id is free: the same request stores a new send.
+      expect(await endpoints.sendByClientRequest(id, requestId)).toBeUndefined();
+      const again = await endpoints.createSend(id, request, 10);
+      expect(again).toMatchObject({ created: true, row: { clientRequestId: requestId } });
+      expect(again?.row.id).not.toBe(first);
+    });
+
+    it('never frees the request id of a send whose outcome is not known', async () => {
+      const id = await account();
+      const endpoints = new SparkStore(api);
+      const requestId = '0b9d0b1c-6c1f-4d6e-9d1e-0c5c7b6a5f02';
+      const unknown = await send(id, 'unknown', '400 days', requestId);
+      expect(await store.purgeSends(SPARK_SEND_RETENTION_MS)).toBe(0);
+      expect((await endpoints.sendByClientRequest(id, requestId))?.id).toBe(unknown);
+    });
+
+    it('is refused to the endpoints: wallet_api may not delete a send', async () => {
+      await expect(new SparkSyncStore(api).purgeSends(SPARK_SEND_RETENTION_MS)).rejects.toThrow(/permission denied/);
+    });
   });
 });
