@@ -61,6 +61,7 @@ function fakeStore(): FakeStore {
     signSend: jest.fn(async () => true),
     refuseSend: jest.fn(async () => true),
     renewSend: jest.fn(async () => true),
+    listSends: jest.fn(async () => []),
     sendByClientRequest: jest.fn(async () => undefined),
     unsettledSendTo: jest.fn(async () => undefined),
     quote: jest.fn(async () => undefined),
@@ -826,6 +827,37 @@ describe('SparkService payments, receive and send', () => {
         ),
       ).toEqual({ status: 400, code: 'SparkAmountInvalid' });
       expect(store.createSend).not.toHaveBeenCalled();
+    });
+  });
+
+  it('lists the sends that are not final and those that ended in the last 24 hours, each as GET send answers it', async () => {
+    const { service, store } = setup();
+    await expect(service.sends(ACCOUNT)).resolves.toEqual({ sends: [] });
+    expect(store.listSends).toHaveBeenLastCalledWith(ACCOUNT, false, {
+      unfinished: 50,
+      final: 20,
+      finalSeconds: 86_400,
+    });
+    const rows = [
+      { ...sendRow, destination: VALID_SPARK_ADDRESS, clientRequestId: REQUEST_ID },
+      { ...sendRow, id: OPEN_ID, destination: BOLT11_INVOICE, status: 'published', publishedAt: AT },
+    ];
+    store.listSends.mockResolvedValue(rows);
+    store.send.mockResolvedValueOnce(rows[0]).mockResolvedValueOnce(rows[1]);
+    const listed = await service.sends(ACCOUNT, true);
+    expect(store.listSends).toHaveBeenLastCalledWith(ACCOUNT, true, {
+      unfinished: 50,
+      final: 20,
+      finalSeconds: 86_400,
+    });
+    // The same shape as the single send, field for field.
+    expect(listed).toEqual({ sends: [await service.send(ACCOUNT, ID), await service.send(ACCOUNT, OPEN_ID)] });
+    expect(listed.sends[0]).toMatchObject({ id: ID, kind: 'sparkAddress', clientRequestId: REQUEST_ID, rate: null });
+    expect(listed.sends[1]).toMatchObject({ id: OPEN_ID, kind: 'bolt11', status: 'published' });
+    expect(SPARK_LIMITS).toMatchObject({
+      maxListedUnfinishedSends: 50,
+      maxListedFinalSends: 20,
+      listedFinalSeconds: 86_400,
     });
   });
 

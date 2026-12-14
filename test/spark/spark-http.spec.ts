@@ -35,6 +35,7 @@ function fakeService(): FakeService {
     signSend: jest.fn(async () => ({ id: ID })),
     refuseSend: jest.fn(async () => ({ id: ID })),
     renewSend: jest.fn(async () => ({ id: ID })),
+    sends: jest.fn(async () => ({ sends: [{ id: ID }] })),
   };
 }
 
@@ -78,6 +79,7 @@ const ROUTES: [string, string, unknown][] = [
   ['POST', `/v1/wallet/spark/send/${ID}/signature`, { signature: {} }],
   ['POST', `/v1/wallet/spark/send/${ID}/refusal`, { code: 'policy' }],
   ['POST', `/v1/wallet/spark/send/${ID}/renew`, undefined],
+  ['GET', '/v1/wallet/spark/sends', undefined],
 ];
 
 function request(baseUrl: string, method: string, path: string, body?: unknown, session = true, signal?: AbortSignal) {
@@ -376,6 +378,29 @@ describe('Spark routes while the spark family is on', () => {
     response = await request(baseUrl, 'POST', '/v1/wallet/spark/send', { destination: 'spark1', amountFiat: {} });
     expect(response.status).toBe(201);
   });
+
+  it('lists the sends of the account, all or only the ones that are not final', async () => {
+    let response = await request(baseUrl, 'GET', '/v1/wallet/spark/sends');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ sends: [{ id: ID }] });
+    expect(service.sends).toHaveBeenLastCalledWith(ACCOUNT, false);
+    await request(baseUrl, 'GET', '/v1/wallet/spark/sends?open=false');
+    expect(service.sends).toHaveBeenLastCalledWith(ACCOUNT, false);
+    response = await request(baseUrl, 'GET', '/v1/wallet/spark/sends?open=true');
+    expect(response.status).toBe(200);
+    expect(service.sends).toHaveBeenLastCalledWith(ACCOUNT, true);
+    // The list is no send: `sends` is never read as the id of GET send/:id.
+    expect(service.send).not.toHaveBeenCalled();
+  });
+
+  it.each(['open=1', 'open=yes', 'open=TRUE', 'open=', 'open=true&open=false'])(
+    'refuses the send list with %s',
+    async (query) => {
+      const response = await request(baseUrl, 'GET', `/v1/wallet/spark/sends?${query}`);
+      expect(response.status).toBe(400);
+      expect(service.sends).not.toHaveBeenCalled();
+    },
+  );
 
   it('renews a send, with or without a body', async () => {
     let response = await request(baseUrl, 'POST', `/v1/wallet/spark/send/${ID}/renew`);
