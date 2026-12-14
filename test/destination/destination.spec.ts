@@ -1,0 +1,315 @@
+import {
+  BITCOIN_NETWORKS,
+  MAINNET_PARAMS,
+  REGTEST_PARAMS,
+  TESTNET_PARAMS,
+  decodeDestination,
+} from '../../src/bitcoin/bitcoin-network';
+import { DestinationContext, classifyDestination } from '../../src/destination/destination';
+import { classifySparkDestination } from '../../src/spark/spark-destination';
+import { p2pkh, p2shP2wpkh, p2tr, p2wpkh, walletCode } from '../bitcoin-fixtures';
+import { KEY_G, VALID_SPARK_ADDRESS, encodeSpark, sparkPayload } from '../spark-address.fixtures';
+import { BOLT11_SPEC, BOLT11_TIMESTAMP, bech32String, bolt11Invoice, expiryField } from '../spark/bolt11.fixtures';
+
+const NOW = (BOLT11_TIMESTAMP + 600) * 1000;
+const EXPIRES_AT = new Date((BOLT11_TIMESTAMP + 3600) * 1000).toISOString();
+const ADDRESS = p2wpkh(1, MAINNET_PARAMS);
+const INVOICE = bolt11Invoice({ hrp: 'lnbc2500u' });
+const EXPIRED_INVOICE = bolt11Invoice({ hrp: 'lnbc2500u', fields: [expiryField(600)] });
+const TESTNET_INVOICE = bolt11Invoice({ hrp: 'lntb2500u' });
+
+function context(overrides: Partial<DestinationContext> = {}): DestinationContext {
+  return { families: { bitcoin: true, spark: true }, network: BITCOIN_NETWORKS.Bitcoin, now: NOW, ...overrides };
+}
+
+const SPARK_OFF = context({ families: { bitcoin: true, spark: false } });
+const BITCOIN_OFF = context({ families: { bitcoin: false, spark: true } });
+
+function refusal(input: string, with_: DestinationContext = context()): { status: number; code: string } {
+  return walletCode(() => classifyDestination(input, with_));
+}
+
+const UNRECOGNIZED = { status: 400, code: 'DestinationUnrecognized' };
+const UNSUPPORTED = { status: 400, code: 'DestinationUnsupported' };
+const OTHER_NETWORK = { status: 400, code: 'DestinationOtherNetwork' };
+const EXPIRED = { status: 400, code: 'DestinationExpired' };
+
+describe('a BOLT11 invoice', () => {
+  it('answers the invoice in lower case with its amount and expiry', () => {
+    const expected = {
+      kind: 'bolt11',
+      family: 'spark',
+      normalized: INVOICE,
+      amountSats: 250_000,
+      expiresAt: EXPIRES_AT,
+    };
+    expect(classifyDestination(INVOICE, context())).toEqual(expected);
+    expect(classifyDestination(`  LIGHTNING:${INVOICE.toUpperCase()}\n`, context())).toEqual(expected);
+    expect(classifyDestination(`lightning:${INVOICE}`, context())).toEqual(expected);
+  });
+
+  it('answers no amount for an invoice without one, and rounds a part of a sat up', () => {
+    const open = bolt11Invoice({ hrp: 'lnbc' });
+    expect(classifyDestination(open, context())).toEqual({
+      kind: 'bolt11',
+      family: 'spark',
+      normalized: open,
+      expiresAt: EXPIRES_AT,
+    });
+    expect(classifyDestination(bolt11Invoice({ hrp: 'lnbc15n' }), context())).toMatchObject({ amountSats: 2 });
+  });
+
+  it('answers 400 DestinationExpired from the second an invoice expires', () => {
+    const expiry = (BOLT11_TIMESTAMP + 3600) * 1000;
+    expect(classifyDestination(INVOICE, context({ now: expiry - 1 }))).toMatchObject({ kind: 'bolt11' });
+    expect(refusal(INVOICE, context({ now: expiry }))).toEqual(EXPIRED);
+    expect(refusal(EXPIRED_INVOICE)).toEqual(EXPIRED);
+    expect(refusal(BOLT11_SPEC.coffee)).toEqual(EXPIRED);
+    expect(refusal(`lightning:${BOLT11_SPEC.pico.toUpperCase()}`)).toEqual(EXPIRED);
+  });
+
+  it('answers 400 DestinationOtherNetwork for an invoice of another network, also an expired one', () => {
+    expect(refusal(TESTNET_INVOICE)).toEqual(OTHER_NETWORK);
+    expect(refusal(bolt11Invoice({ hrp: 'lnbcrt1m' }))).toEqual(OTHER_NETWORK);
+    expect(refusal(bolt11Invoice({ hrp: 'lntbs1m' }))).toEqual(OTHER_NETWORK);
+    expect(refusal(BOLT11_SPEC.testnet)).toEqual(OTHER_NETWORK);
+  });
+
+  it('answers 400 DestinationUnsupported while the spark family is off, whatever the invoice', () => {
+    for (const invoice of [INVOICE, EXPIRED_INVOICE, TESTNET_INVOICE]) {
+      expect(refusal(invoice, SPARK_OFF)).toEqual(UNSUPPORTED);
+    }
+  });
+
+  it('answers exactly the invoices POST spark/send takes', () => {
+    for (const invoice of [INVOICE, bolt11Invoice({ hrp: 'lnbc' }), `lightning:${INVOICE.toUpperCase()}`]) {
+      const answer = classifyDestination(invoice, context());
+      expect(classifySparkDestination(invoice)).toEqual({ kind: 'bolt11', destination: answer.normalized });
+    }
+    for (const invoice of [TESTNET_INVOICE, bech32String('lnbc', 200), bolt11Invoice({ hrp: 'lnbc1p' })]) {
+      expect(classifySparkDestination(invoice)).toBeUndefined();
+      expect(() => classifyDestination(invoice, context())).toThrow();
+    }
+  });
+});
+
+describe('a Spark address', () => {
+  it('answers the address without an amount', () => {
+    const expected = { kind: 'sparkAddress', family: 'spark', normalized: VALID_SPARK_ADDRESS };
+    expect(classifyDestination(VALID_SPARK_ADDRESS, context())).toEqual(expected);
+    expect(classifyDestination(` ${VALID_SPARK_ADDRESS} `, context())).toEqual(expected);
+    expect(classifySparkDestination(VALID_SPARK_ADDRESS)).toEqual({
+      kind: 'sparkAddress',
+      destination: VALID_SPARK_ADDRESS,
+    });
+  });
+
+  it('answers 400 DestinationOtherNetwork for an address of a test network', () => {
+    for (const hrp of ['sparkt', 'sparks', 'sparkrt', 'sparkl']) {
+      expect(refusal(encodeSpark(sparkPayload(KEY_G), hrp))).toEqual(OTHER_NETWORK);
+    }
+  });
+
+  it('answers 400 DestinationUnsupported while the spark family is off', () => {
+    expect(refusal(VALID_SPARK_ADDRESS, SPARK_OFF)).toEqual(UNSUPPORTED);
+    expect(refusal(encodeSpark(sparkPayload(KEY_G), 'sparkt'), SPARK_OFF)).toEqual(UNSUPPORTED);
+  });
+
+  it('answers 400 DestinationUnrecognized for an address in upper case or with a broken checksum', () => {
+    expect(refusal(VALID_SPARK_ADDRESS.toUpperCase())).toEqual(UNRECOGNIZED);
+    expect(refusal(`${VALID_SPARK_ADDRESS.slice(0, -1)}${VALID_SPARK_ADDRESS.endsWith('q') ? 'p' : 'q'}`)).toEqual(
+      UNRECOGNIZED,
+    );
+  });
+});
+
+describe('a Bitcoin address', () => {
+  it.each([
+    ['P2WPKH', p2wpkh(1, MAINNET_PARAMS)],
+    ['P2TR', p2tr(1, MAINNET_PARAMS)],
+    ['P2PKH', p2pkh(1, MAINNET_PARAMS)],
+    ['P2SH', p2shP2wpkh(1, MAINNET_PARAMS)],
+  ])('answers a %s address with the blockchain of the Bitcoin routes', (_type, address) => {
+    expect(classifyDestination(address, context())).toEqual({
+      kind: 'bitcoinAddress',
+      family: 'bitcoin',
+      normalized: address,
+      blockchain: 'Bitcoin',
+    });
+    // What `POST prepare` decodes for the same text on the same network.
+    expect(decodeDestination(BITCOIN_NETWORKS.Bitcoin, address).address).toBe(address);
+  });
+
+  it('answers an upper-case bech32 address in lower case', () => {
+    expect(classifyDestination(ADDRESS.toUpperCase(), context()).normalized).toBe(ADDRESS);
+  });
+
+  it('reads the address for the network the wallet pays on', () => {
+    const testnet = p2wpkh(1, TESTNET_PARAMS);
+    const regtest = p2wpkh(1, REGTEST_PARAMS);
+    expect(classifyDestination(testnet, context({ network: BITCOIN_NETWORKS.BitcoinTestnet4 }))).toEqual({
+      kind: 'bitcoinAddress',
+      family: 'bitcoin',
+      normalized: testnet,
+      blockchain: 'BitcoinTestnet4',
+    });
+    expect(classifyDestination(regtest, context({ network: BITCOIN_NETWORKS.BitcoinRegtest })).blockchain).toBe(
+      'BitcoinRegtest',
+    );
+  });
+
+  it('answers 400 DestinationOtherNetwork for an address of another Bitcoin network, as prepare does', () => {
+    for (const address of [p2wpkh(1, TESTNET_PARAMS), p2wpkh(1, REGTEST_PARAMS), p2pkh(1, TESTNET_PARAMS)]) {
+      expect(refusal(address)).toEqual(OTHER_NETWORK);
+      expect(walletCode(() => decodeDestination(BITCOIN_NETWORKS.Bitcoin, address)).code).toBe(
+        'DestinationWrongNetwork',
+      );
+    }
+    expect(refusal(ADDRESS, context({ network: BITCOIN_NETWORKS.BitcoinRegtest }))).toEqual(OTHER_NETWORK);
+  });
+
+  it('answers 400 DestinationUnsupported while the bitcoin family is off, on any network', () => {
+    expect(refusal(ADDRESS, BITCOIN_OFF)).toEqual(UNSUPPORTED);
+    expect(refusal(p2wpkh(1, TESTNET_PARAMS), BITCOIN_OFF)).toEqual(UNSUPPORTED);
+  });
+});
+
+describe('what the wallet recognises but does not pay', () => {
+  it.each([
+    ['an LNURL', `lnurl1${'dp68gurn8ghj7'.repeat(8)}`],
+    ['an LNURL in upper case', `LNURL1${'DP68GURN8GHJ7'.repeat(8)}`],
+    ['an LNURL with a lightning: prefix', `lightning:lnurl1${'dp68gurn8ghj7'.repeat(8)}`],
+    ['an LNURL-pay URI', 'lnurlp://pay.example/lnurlp/alice'],
+    ['an LNURL-withdraw URI', 'lnurlw://pay.example/withdraw?k1=abc'],
+    ['an LNURL-channel URI', 'lnurlc://pay.example/channel'],
+    ['an LNURL-auth URI', 'keyauth://pay.example/auth?k1=abc'],
+    ['a Lightning address', 'alice@lightning.example'],
+    ['a Lightning address with a lightning: prefix', 'LIGHTNING:Alice.B+tag@pay.lightning.example'],
+  ])('answers 400 DestinationUnsupported for %s', (_label, input) => {
+    expect(refusal(input)).toEqual(UNSUPPORTED);
+    // Also while the families are off: it is recognised all the same.
+    expect(refusal(input, context({ families: { bitcoin: false, spark: false } }))).toEqual(UNSUPPORTED);
+  });
+});
+
+describe('text that is no destination', () => {
+  it.each([
+    ['blank', '   '],
+    ['a word', 'hello'],
+    ['a URL', 'https://dfx.swiss/'],
+    ['an address without a domain', 'alice@localhost'],
+    ['two at signs', 'alice@bob@lightning.example'],
+    ['an LNURL with a character outside the charset', 'lnurl1bbbb'],
+    ['an invoice with a broken checksum', `${INVOICE.slice(0, -1)}${INVOICE.endsWith('q') ? 'p' : 'q'}`],
+    ['an invoice in mixed case', `${INVOICE.slice(0, 10)}${INVOICE.slice(10).toUpperCase()}`],
+    ['an invoice whose data is no list of tagged fields', bech32String('lnbc', 200)],
+    ['an invoice with a tenth of a millisatoshi', bolt11Invoice({ hrp: 'lnbc1p' })],
+    ['an address with a broken checksum', `${ADDRESS.slice(0, -1)}${ADDRESS.endsWith('q') ? 'p' : 'q'}`],
+    ['an Ethereum address', '0x52908400098527886E0F7030069857D2E4169EE7'],
+    ['an invoice in a lightning: URI with a query', `lightning:${INVOICE}?amount=1`],
+  ])('answers 400 DestinationUnrecognized for %s', (_label, input) => {
+    expect(refusal(input)).toEqual(UNRECOGNIZED);
+    expect(refusal(input, context({ families: { bitcoin: false, spark: false } }))).toEqual(UNRECOGNIZED);
+  });
+});
+
+describe('a BIP-21 URI', () => {
+  const bitcoin = { kind: 'bitcoinAddress', family: 'bitcoin', normalized: ADDRESS, blockchain: 'Bitcoin' };
+  const lightning = {
+    kind: 'bolt11',
+    family: 'spark',
+    normalized: INVOICE,
+    amountSats: 250_000,
+    expiresAt: EXPIRES_AT,
+  };
+
+  it('answers the address, with the amount of the URI in sats', () => {
+    expect(classifyDestination(`bitcoin:${ADDRESS}`, context())).toEqual(bitcoin);
+    expect(classifyDestination(` bitcoin:${ADDRESS}?amount=0.0025&label=Shop `, context())).toEqual({
+      ...bitcoin,
+      amountSats: 250_000,
+    });
+    expect(classifyDestination(`BITCOIN:${ADDRESS.toUpperCase()}?AMOUNT=20.3`, context())).toEqual({
+      ...bitcoin,
+      amountSats: 2_030_000_000,
+    });
+    expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0`, context())).toEqual(bitcoin);
+  });
+
+  it('answers the lightning invoice first while the spark family is on', () => {
+    for (const uri of [
+      `bitcoin:${ADDRESS}?amount=0.0025&lightning=${INVOICE}`,
+      `BITCOIN:${ADDRESS.toUpperCase()}?AMOUNT=0.0025&LIGHTNING=${INVOICE.toUpperCase()}`,
+      `bitcoin:${ADDRESS}?lightning=lightning%3A${INVOICE}`,
+      `bitcoin:?lightning=${INVOICE}`,
+      // The invoice is answered also when the address is of another network or the bitcoin family is off.
+      `bitcoin:${p2wpkh(1, TESTNET_PARAMS)}?lightning=${INVOICE}`,
+      `bitcoin:nonsense?lightning=${INVOICE}`,
+    ]) {
+      expect(classifyDestination(uri, context())).toEqual(lightning);
+      expect(classifyDestination(uri, BITCOIN_OFF)).toEqual(lightning);
+    }
+  });
+
+  it('answers the invoice with its own amount, never the amount of the URI', () => {
+    const open = bolt11Invoice({ hrp: 'lnbc' });
+    const answer = classifyDestination(`bitcoin:${ADDRESS}?amount=0.5&lightning=${open}`, context());
+    expect(answer).toEqual({ kind: 'bolt11', family: 'spark', normalized: open, expiresAt: EXPIRES_AT });
+  });
+
+  it('answers the address when the invoice cannot be paid or the spark family is off', () => {
+    const withAmount = { ...bitcoin, amountSats: 250_000 };
+    for (const value of [
+      EXPIRED_INVOICE,
+      TESTNET_INVOICE,
+      VALID_SPARK_ADDRESS,
+      `lnurl1${'dp68gurn8ghj7'.repeat(8)}`,
+      'nonsense',
+      '',
+    ]) {
+      expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0025&lightning=${value}`, context())).toEqual(withAmount);
+    }
+    expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0025&lightning=${INVOICE}`, SPARK_OFF)).toEqual(withAmount);
+  });
+
+  it('answers what the lightning value is when the URI has no address', () => {
+    expect(refusal(`bitcoin:?lightning=${EXPIRED_INVOICE}`)).toEqual(EXPIRED);
+    expect(refusal(`bitcoin:?lightning=${TESTNET_INVOICE}`)).toEqual(OTHER_NETWORK);
+    expect(refusal(`bitcoin:?lightning=${INVOICE}`, SPARK_OFF)).toEqual(UNSUPPORTED);
+    expect(refusal(`bitcoin:?lightning=lnurl1${'dp68gurn8ghj7'.repeat(8)}`)).toEqual(UNSUPPORTED);
+    expect(refusal('bitcoin:?lightning=nonsense')).toEqual(UNRECOGNIZED);
+    expect(classifyDestination(`bitcoin:?lightning=${VALID_SPARK_ADDRESS}`, context())).toEqual({
+      kind: 'sparkAddress',
+      family: 'spark',
+      normalized: VALID_SPARK_ADDRESS,
+    });
+  });
+
+  it('answers 400 DestinationUnsupported for a req- parameter, also with a lightning invoice', () => {
+    expect(refusal(`bitcoin:${ADDRESS}?req-somethingyoudontunderstand=50`)).toEqual(UNSUPPORTED);
+    expect(refusal(`bitcoin:${ADDRESS}?lightning=${INVOICE}&req-other=1`)).toEqual(UNSUPPORTED);
+  });
+
+  it('answers 400 DestinationUnsupported for the address while the bitcoin family is off', () => {
+    expect(refusal(`bitcoin:${ADDRESS}?amount=0.0025`, BITCOIN_OFF)).toEqual(UNSUPPORTED);
+    expect(refusal(`bitcoin:${ADDRESS}?lightning=${EXPIRED_INVOICE}`, BITCOIN_OFF)).toEqual(UNSUPPORTED);
+  });
+
+  it('answers 400 DestinationOtherNetwork for an address of another Bitcoin network', () => {
+    expect(refusal(`bitcoin:${p2wpkh(1, TESTNET_PARAMS)}?amount=1`)).toEqual(OTHER_NETWORK);
+  });
+
+  it.each([
+    ['no address', 'bitcoin:'],
+    ['no address and an amount', 'bitcoin:?amount=1'],
+    ['an address that is none', 'bitcoin:nonsense?amount=1'],
+    ['an amount that is no number', `bitcoin:${ADDRESS}?amount=abc`],
+    ['an amount of less than a sat', `bitcoin:${ADDRESS}?amount=0.000000001`],
+    ['an amount given twice', `bitcoin:${ADDRESS}?amount=1&amount=1`],
+    ['a value that cannot be decoded', `bitcoin:${ADDRESS}?label=%E0%A4%A`],
+    ['a malformed URI with a lightning invoice', `bitcoin:${ADDRESS}?amount=abc&lightning=${INVOICE}`],
+    ['a slash form', `bitcoin://${ADDRESS}`],
+  ])('answers 400 DestinationUnrecognized for a URI with %s', (_label, uri) => {
+    expect(refusal(uri)).toEqual(UNRECOGNIZED);
+  });
+});

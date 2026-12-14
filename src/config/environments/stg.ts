@@ -21,6 +21,7 @@ export const StgEnvironment: EnvironmentConfig = {
     businessReceipts: true, // PDF receipt of a history entry and the CoinTracking export (/v1/wallet/history/...)
     chainReceipts: true, // PDF receipt of a chain transaction (GET .../transactions/:txid/receipt)
     customFeeRate: true, // bounds of a custom fee rate in GET .../fees and their check in POST .../prepare
+    destinationCheck: false, // POST /v1/wallet/destination: what a scanned or pasted destination is
     dfxHistory: true, // DFX account link and merged history (/v1/wallet/dfx-link, /v1/wallet/history) and its sync
     fiatBalances: false, // EUR and CHF balances of the linked DFX account
     fiatValues: true, // GET /v1/wallet/prices/btc/value and fiat of prepare: values in CHF, EUR, USD
