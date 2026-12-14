@@ -379,11 +379,18 @@ Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, 
 | `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                            |
 | `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step |
 | `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                    |
-| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                |
+| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 512 KiB as serialized JSON, or not JSON           |
 | `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                      |
 | `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice         |
 | `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                 |
 | `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet                  |
+
+The limit of an answer and of a signature is 512 KiB (524,288 bytes) of the value as this service serializes it again
+(compact JSON, UTF-8), `SPARK_LIMITS.maxAnswerBytes`. An answer grows with the number of leaves it covers: the answer
+to `prepareClaim` for a swap of 14 leaves was 74,664 bytes, and under the former limit of 64 KiB every retry was
+refused, so the send never ended. The request body adds only its field name (`{"answer":…}`, 11 bytes; `{"signature":…}`,
+14 bytes), so the largest accepted answer arrives in a body of 524,299 bytes, about half of the 1 MB (1,048,576 bytes)
+JSON body limit. A body over 1 MB is refused before the route with 413 `PayloadTooLarge`, whatever it holds.
 
 ## Esplora proxy
 

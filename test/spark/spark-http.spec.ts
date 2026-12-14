@@ -1,5 +1,6 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { configureWalletApp } from '../../src/app-setup';
 import { SessionAccountService } from '../../src/auth/session-account.service';
 import { SessionGuard } from '../../src/auth/session.guard';
 import { WalletExceptionFilter } from '../../src/common/wallet-exception.filter';
@@ -8,7 +9,9 @@ import { SparkFamilyGuard } from '../../src/spark/spark-family.guard';
 import { SparkIdentityProof, SparkIdentityProofs } from '../../src/spark/spark-identity-proof';
 import { SparkController } from '../../src/spark/spark.controller';
 import { SparkService } from '../../src/spark/spark.service';
+import type { SparkStore } from '../../src/spark/spark.store';
 import { allFamiliesOn, launchFamilies } from '../wallet-families.fixtures';
+import { ANSWER_LIMIT_BYTES, LEAF_SWAP_ANSWER_BYTES, answerOfBytes, serializedBytes } from './spark-answer.fixtures';
 
 const ACCOUNT = 'account-1';
 const ID = '00000000-0000-4000-8000-000000000002';
@@ -361,4 +364,81 @@ describe('Spark routes while the spark family is on', () => {
     expect(service.signSend).not.toHaveBeenCalled();
     expect(service.refuseSend).not.toHaveBeenCalled();
   });
+});
+
+// The two routes that take a signer's result, with the real SparkService and the request pipeline of src/app-setup.ts
+// (the 1 MB JSON body limit included): what the service accepts must also get through the body parser.
+describe('Spark answers and signatures over HTTP within the size limit', () => {
+  const JSON_BODY_LIMIT_BYTES = 1024 * 1024;
+  let app: INestApplication;
+  let baseUrl: string;
+  const store = {
+    closeSignRequest: jest.fn(async () => true),
+    signSend: jest.fn(async () => true),
+    send: jest.fn(async () => ({ id: ID, status: 'signed' })),
+  };
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      controllers: [SparkController],
+      providers: [
+        { provide: WalletFamilies, useValue: allFamiliesOn() },
+        { provide: SessionAccountService, useValue: { requireAccountId: async () => ACCOUNT } },
+        { provide: SparkService, useValue: new SparkService(store as unknown as SparkStore) },
+        SessionGuard,
+        SparkFamilyGuard,
+      ],
+    }).compile();
+    app = moduleRef.createNestApplication({ bodyParser: false, logger: false });
+    configureWalletApp(app, 'prd', undefined);
+    await app.listen(0, '127.0.0.1');
+    baseUrl = (await app.getUrl()).replace('[::1]', '127.0.0.1');
+  });
+  afterAll(() => app?.close());
+
+  // Route, the field of its body, the status of a stored value, and the bytes the body adds around the value.
+  const SIZED: [string, string, 'answer' | 'signature', number, number][] = [
+    ['an answer', `/v1/wallet/spark/sign-requests/${ID}/answer`, 'answer', 204, 11],
+    ['a signature', `/v1/wallet/spark/send/${ID}/signature`, 'signature', 201, 14],
+  ];
+
+  function expectStored(field: 'answer' | 'signature', value: unknown, times: number) {
+    const call = field === 'answer' ? store.closeSignRequest : store.signSend;
+    expect(call).toHaveBeenCalledTimes(times);
+    expect(call).toHaveBeenLastCalledWith(ACCOUNT, ID, field === 'answer' ? { answer: value } : value);
+  }
+
+  it.each(SIZED)('stores %s of 74,664 bytes, the size of a swap of 14 leaves', async (_label, path, field, status) => {
+    const value = answerOfBytes(LEAF_SWAP_ANSWER_BYTES);
+    const response = await request(baseUrl, 'POST', path, { [field]: value });
+    expect(response.status).toBe(status);
+    expectStored(field, value, 1);
+  });
+
+  it.each(SIZED)(
+    'stores %s of exactly 512 KiB and refuses one byte more with 413 SparkAnswerTooLarge',
+    async (_label, path, field, status, wrapperBytes) => {
+      const largest = answerOfBytes(ANSWER_LIMIT_BYTES);
+      // The body of the largest accepted value is about half of the body limit.
+      expect(serializedBytes({ [field]: largest })).toBe(ANSWER_LIMIT_BYTES + wrapperBytes);
+      expect(ANSWER_LIMIT_BYTES + wrapperBytes).toBeLessThan(JSON_BODY_LIMIT_BYTES);
+      let response = await request(baseUrl, 'POST', path, { [field]: largest });
+      expect(response.status).toBe(status);
+      expectStored(field, largest, 1);
+
+      response = await request(baseUrl, 'POST', path, { [field]: answerOfBytes(ANSWER_LIMIT_BYTES + 1) });
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({
+        statusCode: 413,
+        code: 'SparkAnswerTooLarge',
+        message: 'SparkAnswerTooLarge',
+      });
+
+      // A body over the body limit never reaches the route; the parser answers with its own code.
+      response = await request(baseUrl, 'POST', path, { [field]: answerOfBytes(JSON_BODY_LIMIT_BYTES) });
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({ statusCode: 413, code: 'PayloadTooLarge', message: 'PayloadTooLarge' });
+      expectStored(field, largest, 1);
+    },
+  );
 });

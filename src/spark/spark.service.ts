@@ -14,8 +14,13 @@ export const SPARK_LIMITS = {
   pollIntervalMs: 250,
   /** Sign requests handed out per poll. */
   signRequestBatch: 20,
-  /** Largest serialized answer or package signature. */
-  maxAnswerBytes: 64 * 1024,
+  /**
+   * Largest serialized answer or package signature: 512 KiB. An answer grows with the number of leaves it covers: the
+   * answer to `prepareClaim` for a swap of 14 leaves was 74,664 bytes, and under the former 64 KiB limit every retry
+   * was refused, so the send never ended. The request body that carries the largest answer (`{"answer":…}` or
+   * `{"signature":…}`, at most 14 bytes more) stays far below the 1 MB JSON body limit of `src/app-setup.ts`.
+   */
+  maxAnswerBytes: 512 * 1024,
   /** A session not seen for this long is not live; the sync service closes its SDK instance. */
   sessionLiveSeconds: SPARK_SESSION_LIVE_SECONDS,
   defaultPaymentsLimit: 20,
