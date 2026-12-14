@@ -63,7 +63,8 @@ const ACCOUNT_ID = '00000000-0000-4000-8000-0000000000a1';
 const ULTRA_ID = '00000000-0000-4000-8000-0000000007a1';
 
 // Spark rows the cases below act on, stored directly in the database before the cases run.
-const SPARK_IDENTITY = (decodeSparkAddress(VALID_SPARK_ADDRESS) as { identityPublicKey: string }).identityPublicKey;
+const SPARK_IDENTITY = (decodeSparkAddress(VALID_SPARK_ADDRESS, 'mainnet') as { identityPublicKey: string })
+  .identityPublicKey;
 const SPARK_ANSWERED_REQUEST = '00000000-0000-4000-8000-0000000005a1';
 const SPARK_REFUSED_REQUEST = '00000000-0000-4000-8000-0000000005a2';
 const SPARK_RECEIVE = '00000000-0000-4000-8000-0000000005b1';

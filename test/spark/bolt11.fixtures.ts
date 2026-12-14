@@ -34,3 +34,6 @@ export function bech32String(hrp: string, dataWords: number, constant = 1): stri
 
 /** A mainnet BOLT11 invoice of the shortest valid length (timestamp and signature, no tagged fields). */
 export const BOLT11_INVOICE = bech32String('lnbc10u', 7 + 104);
+
+/** The same for regtest (`lnbcrt`). */
+export const BOLT11_REGTEST_INVOICE = bech32String('lnbcrt10u', 7 + 104);

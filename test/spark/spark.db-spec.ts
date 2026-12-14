@@ -9,7 +9,8 @@ import { freshSchema, testDatabaseUrl } from '../sync/support/database';
 
 const ACCOUNT = '00000000-0000-4000-8000-0000000000a1';
 const OTHER = '00000000-0000-4000-8000-0000000000a2';
-const IDENTITY = (decodeSparkAddress(VALID_SPARK_ADDRESS) as { identityPublicKey: string }).identityPublicKey;
+const IDENTITY = (decodeSparkAddress(VALID_SPARK_ADDRESS, 'mainnet') as { identityPublicKey: string })
+  .identityPublicKey;
 const OTHER_IDENTITY = `03${'11'.repeat(32)}`;
 
 /** A connection that acts as `role` for every statement: what the endpoints or the sync service may do. */
@@ -624,6 +625,31 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       } finally {
         await second.destroy();
       }
+    });
+
+    // The index predicate `"destination" LIKE 'lnbc%'` covers regtest invoices (`lnbcrt...`) as well, and no Spark
+    // address of either network (`spark1...`, `sparkrt1...`).
+    it('allows one unsettled send per regtest invoice too, and several per regtest Spark address', async () => {
+      const first = (await store.createSend(OTHER, { destination: 'lnbcrt1regtest', amountSats: null }, 10)) as {
+        id: string;
+      };
+      expect(first).toMatchObject({ destination: 'lnbcrt1regtest', status: 'requested' });
+      expect(await store.createSend(OTHER, { destination: 'lnbcrt1regtest', amountSats: null }, 10)).toBeUndefined();
+      expect(await store.hasUnsettledSendTo(OTHER, 'lnbcrt1regtest')).toBe(true);
+      expect(await store.hasUnsettledSendTo(ACCOUNT, 'lnbcrt1regtest')).toBe(false);
+      await expect(
+        owner.query(`INSERT INTO spark_send_request (wallet_account_id, destination) VALUES ($1, 'lnbcrt1regtest')`, [
+          OTHER,
+        ]),
+      ).rejects.toThrow(/UQ_spark_send_request_open_invoice/);
+      expect(await store.createSend(OTHER, { destination: 'sparkrt1x', amountSats: 5 }, 10)).toBeDefined();
+      expect(await store.createSend(OTHER, { destination: 'sparkrt1x', amountSats: 5 }, 10)).toBeDefined();
+      expect(await store.hasUnsettledSendTo(OTHER, 'sparkrt1x')).toBe(false);
+      // Once the send is settled, the invoice may get a new one.
+      await owner.query(`UPDATE spark_send_request SET status = 'failed' WHERE id = $1`, [first.id]);
+      expect(await store.hasUnsettledSendTo(OTHER, 'lnbcrt1regtest')).toBe(false);
+      expect(await store.createSend(OTHER, { destination: 'lnbcrt1regtest', amountSats: null }, 10)).toBeDefined();
+      await owner.query(`DELETE FROM spark_send_request WHERE destination IN ('lnbcrt1regtest', 'sparkrt1x')`);
     });
 
     it('keeps the open cap when many requests of one account arrive at the same time', async () => {

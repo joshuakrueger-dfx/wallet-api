@@ -2,6 +2,7 @@ import { AddressesService } from '../src/addresses/addresses.service';
 import { walletError } from '../src/common/wallet-error';
 import { WalletFamilies } from '../src/config/wallet-families';
 import { SparkIdentityProofs } from '../src/spark/spark-identity-proof';
+import type { SparkNetwork } from '../src/spark/spark-network';
 import { walletCodeAsync } from './bitcoin-fixtures';
 import { KEY_2G, KEY_G, VALID_SPARK_ADDRESS, encodeSpark, sparkAddress, sparkPayload } from './spark-address.fixtures';
 import { ANY_SPARK_PROOF, acceptingSparkProofs, signSparkMessage } from './spark-identity-proof.fixtures';
@@ -12,7 +13,7 @@ const ADDRESS_CONFLICT = { status: 409, code: 'AddressConflict' };
 
 type Row = { chain: string; address: string };
 
-function setup(families: WalletFamilies = allFamiliesOn()) {
+function setup(families: WalletFamilies = allFamiliesOn(), network: SparkNetwork = 'mainnet') {
   const repository = {
     findOneBy: jest.fn(async (): Promise<Row | null> => null),
     find: jest.fn(async (): Promise<Row[]> => []),
@@ -24,7 +25,7 @@ function setup(families: WalletFamilies = allFamiliesOn()) {
     ),
   };
   const proofs = acceptingSparkProofs();
-  const service = new AddressesService(repository as any, dataSource as any, families, proofs);
+  const service = new AddressesService(repository as any, dataSource as any, families, proofs, { network });
   return { service, repository, dataSource, save, proofs };
 }
 
@@ -90,7 +91,9 @@ describe('AddressesService Spark addresses', () => {
       ),
     };
     const proofs = new SparkIdentityProofs(memoryChallenges());
-    const service = new AddressesService(repository as any, dataSource as any, families, proofs);
+    const service = new AddressesService(repository as any, dataSource as any, families, proofs, {
+      network: 'mainnet',
+    });
     const victim = sparkAddress(KEY_2G);
 
     // Without a proof.
@@ -139,6 +142,22 @@ describe('AddressesService Spark addresses', () => {
     );
     expect(repository.findOneBy).not.toHaveBeenCalled();
     expect(dataSource.transaction).not.toHaveBeenCalled();
+  });
+
+  it('stores a regtest Spark address on a regtest deployment, and refuses a mainnet one there', async () => {
+    const regtestAddress = encodeSpark(sparkPayload(KEY_G), 'sparkrt');
+    const { service, repository, dataSource, save, proofs } = setup(allFamiliesOn(), 'regtest');
+    await expect(
+      walletCodeAsync(() => service.upsert('account', { chain: 'spark', address: VALID_SPARK_ADDRESS })),
+    ).resolves.toEqual(ADDRESS_INVALID);
+    expect(proofs.verify).not.toHaveBeenCalled();
+    expect(repository.findOneBy).not.toHaveBeenCalled();
+    expect(dataSource.transaction).not.toHaveBeenCalled();
+    await expect(
+      service.upsert('account', { chain: 'spark', address: regtestAddress, ...ANY_SPARK_PROOF }),
+    ).resolves.toEqual({ chain: 'spark', address: regtestAddress });
+    expect(proofs.verify).toHaveBeenCalledWith('account', 'address', KEY_G, ANY_SPARK_PROOF);
+    expect(save).toHaveBeenCalledWith({ walletAccountId: 'account', chain: 'spark', address: regtestAddress });
   });
 
   it('refuses an invalid Spark address with 403 while the family is off', async () => {

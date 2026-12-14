@@ -32,6 +32,7 @@ const NOW = 1_800_000_000_000;
 
 const CONFIG: Extract<SparkSyncConfig, { enabled: true }> = {
   enabled: true,
+  network: 'mainnet',
   apiKey: 'breez-key',
   storage: { kind: 'postgres', url: 'postgres://spark@db/spark' },
   sessionLiveSeconds: 60,
@@ -115,6 +116,7 @@ function setup(
     storage?: typeof CONFIG.storage;
     maxParallelOpens?: number;
     maxOpenWallets?: number;
+    network?: { network: typeof CONFIG.network; apiKey: string | undefined };
   } = {},
 ) {
   const sdks = new Map<string, FakeSdk>([
@@ -190,6 +192,7 @@ function setup(
   const wallets = new SparkWallets({
     config: {
       ...CONFIG,
+      ...options.network,
       storage: options.storage ?? CONFIG.storage,
       maxParallelOpens: options.maxParallelOpens ?? CONFIG.maxParallelOpens,
       maxOpenWallets: options.maxOpenWallets ?? CONFIG.maxOpenWallets,
@@ -311,6 +314,16 @@ describe('SparkWallets sessions', () => {
     await wallets.reconcile();
     await wallets.idle();
     expect(module.SdkBuilder.newWithSigner).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds the SDK for the configured Spark network: regtest without an API key', async () => {
+    const { wallets, module, configs } = setup({ network: { network: 'regtest', apiKey: undefined } });
+    await wallets.reconcile();
+    await wallets.idle();
+    expect(module.defaultServerConfig).toHaveBeenCalledTimes(1);
+    expect(module.defaultServerConfig).toHaveBeenCalledWith('regtest');
+    expect(configs[0]).toEqual({ network: 'regtest', useDefaultExternalInputParsers: false, externalInputParsers: [] });
+    expect(wallets.openAccounts).toEqual([A]);
   });
 
   // Regression (wallet-api:spark:identity-binding-without-proof-of-possession): a second live session on an identity,

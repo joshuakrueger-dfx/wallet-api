@@ -21,7 +21,9 @@ Owner decision of 2026-12-01:
 - **The device signs.** The two signers the SDK gets are proxies: every signer call becomes a row, the device reads it
   through wallet-api, checks it, signs locally and writes the answer through wallet-api. The device signs with
   `defaultExternalSigners(mnemonic, null, 'mainnet', 1)` of the SDK's WebAssembly, which only computes; step S3
-  (section 7) proves with a test that the device opens no connection other than wallet-api.
+  (section 7) proves with a test that the device opens no connection other than wallet-api. The network is the one of
+  the deployment: `sparkNetwork` of `GET /v1/wallet/config` (`mainnet`, or `regtest` on a test setup; README.md,
+  "Optional variables", `SPARK_NETWORK`).
 - **wallet-api only reads and writes its database**: sign requests and answers, payments, balances, receive and send
   requests. It never talks to Spark, Breez or the SSP.
 - **No custody.** The mnemonic and every private key stay on the device. DFX holds no key that can move funds. DFX does

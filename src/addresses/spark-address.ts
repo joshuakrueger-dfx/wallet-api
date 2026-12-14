@@ -1,13 +1,15 @@
 import { walletError } from '../common/wallet-error';
+import { SPARK_NETWORK_PARAMETERS, SparkNetwork } from '../spark/spark-network';
 
 /**
- * Spark addresses follow the rules of `decodeSparkAddress` in DFXswiss/packages (`@dfx.swiss/wallet`): Spark runs on
- * mainnet in every DFX environment, so only the lower-case bech32m prefix `spark1` is accepted. The payload must be
- * exactly the protobuf `SparkAddress { identity_public_key = 1 }` with a 33-byte compressed secp256k1 key and no
- * other field: invoice fields and signatures are refused, as are the test prefixes (`sparkt`, `sparkrt`, `sparks`,
- * `sparkl`) and the legacy `sp1` form.
+ * Spark addresses follow the rules of `decodeSparkAddress` in DFXswiss/packages (`@dfx.swiss/wallet`), for the Spark
+ * network of the deployment (`SPARK_NETWORK`, `src/spark/spark-network.ts`) and for that one only: the lower-case
+ * bech32m prefix `spark1` on mainnet, `sparkrt1` on regtest. The payload must be exactly the protobuf
+ * `SparkAddress { identity_public_key = 1 }` with a 33-byte compressed secp256k1 key and no other field: invoice
+ * fields and signatures are refused, as are the prefix of the other network, the other test prefixes (`sparkt`,
+ * `sparks`, `sparkl`) and the legacy `sp1` form.
  */
-export const SPARK_MAINNET_HRP = 'spark';
+export const SPARK_MAINNET_HRP = SPARK_NETWORK_PARAMETERS.mainnet.addressHrp;
 
 const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
 const GENERATOR = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
@@ -22,8 +24,13 @@ const PAYLOAD_LENGTH = PAYLOAD_HEADER_LENGTH + IDENTITY_KEY_LENGTH;
 // 35 bytes are 280 bits, exactly 56 five-bit words, so a valid address has no padding bits at all.
 const DATA_WORDS = (PAYLOAD_LENGTH * 8) / 5;
 
+/** The prefix, `1`, 56 data words and 6 checksum words: 68 characters on mainnet, 70 on regtest. */
+export function sparkAddressLength(network: SparkNetwork): number {
+  return SPARK_NETWORK_PARAMETERS[network].addressHrp.length + 1 + DATA_WORDS + CHECKSUM_WORDS;
+}
+
 /** `spark1` + 56 data words + 6 checksum words: 68 characters. */
-export const SPARK_ADDRESS_LENGTH = SPARK_MAINNET_HRP.length + 1 + DATA_WORDS + CHECKSUM_WORDS;
+export const SPARK_ADDRESS_LENGTH = sparkAddressLength('mainnet');
 
 const SECP256K1_P = 2n ** 256n - 2n ** 32n - 977n;
 
@@ -112,17 +119,21 @@ function isSecp256k1X(xBytes: Uint8Array): boolean {
   return modPow(rhs, (SECP256K1_P - 1n) / 2n, SECP256K1_P) === 1n;
 }
 
-/** Decodes a mainnet Spark address, or returns undefined for anything else. Never throws. */
-export function decodeSparkAddress(raw: unknown): SparkAddress | undefined {
+/**
+ * Decodes a Spark address of the given network, or returns undefined for anything else, also for an address of the
+ * other network. Never throws.
+ */
+export function decodeSparkAddress(raw: unknown, network: SparkNetwork): SparkAddress | undefined {
+  const hrp = SPARK_NETWORK_PARAMETERS[network].addressHrp;
   // The exact length comes first, so an oversized string never reaches the decoder. It also refuses every other
   // prefix and every payload that carries more than the identity key (invoice fields, a signature).
-  if (typeof raw !== 'string' || raw.length !== SPARK_ADDRESS_LENGTH || !raw.startsWith(`${SPARK_MAINNET_HRP}1`)) {
+  if (typeof raw !== 'string' || raw.length !== sparkAddressLength(network) || !raw.startsWith(`${hrp}1`)) {
     return undefined;
   }
   // The charset is lower case only and has no `1`, so upper or mixed case and a second separator fail here.
-  const words = bech32Words(raw.slice(SPARK_MAINNET_HRP.length + 1));
+  const words = bech32Words(raw.slice(hrp.length + 1));
   // bech32m only; a bech32 (BIP-173) checksum gives 1 here and is refused.
-  if (!words || bech32Residue(SPARK_MAINNET_HRP, words) !== BECH32M_CONST) {
+  if (!words || bech32Residue(hrp, words) !== BECH32M_CONST) {
     return undefined;
   }
   const payload = wordsToPayload(words.slice(0, DATA_WORDS));
@@ -136,9 +147,9 @@ export function decodeSparkAddress(raw: unknown): SparkAddress | undefined {
   return { address: raw, identityPublicKey: Buffer.from(key).toString('hex') };
 }
 
-/** Returns the address when it is a valid mainnet Spark address; throws 400 `AddressInvalid` otherwise. */
-export function assertSparkAddress(raw: unknown): string {
-  const decoded = decodeSparkAddress(raw);
+/** Returns the address when it is a valid Spark address of the network; throws 400 `AddressInvalid` otherwise. */
+export function assertSparkAddress(raw: unknown, network: SparkNetwork): string {
+  const decoded = decodeSparkAddress(raw, network);
   if (!decoded) {
     throw walletError(400, 'AddressInvalid');
   }

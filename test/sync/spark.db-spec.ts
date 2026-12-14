@@ -297,7 +297,8 @@ describe('Spark sync statements as wallet_sync (step S2)', () => {
   });
 
   it('serves the SDK tip and fee rates from the Bitcoin rows the sync service keeps', async () => {
-    const chain = new SparkChainService(db);
+    const chain = new SparkChainService(db, 'Bitcoin');
+    const regtest = new SparkChainService(db, 'BitcoinRegtest');
     await expect(chain.tipHeight()).rejects.toThrow('chain tip is not available');
     await db.query(
       `INSERT INTO btc_chain_tip (blockchain, height, hash, synced_at) VALUES ('Bitcoin', 900000, 'h', now())`,
@@ -313,6 +314,18 @@ describe('Spark sync statements as wallet_sync (step S2)', () => {
       economyFee: 3,
       minimumFee: 3,
     });
+    // The chain service of a regtest deployment reads only the regtest rows, never the mainnet ones.
+    await expect(regtest.tipHeight()).rejects.toThrow('chain tip is not available');
+    await expect(regtest.recommendedFees()).rejects.toThrow('fee estimate is not available');
+    await db.query(
+      `INSERT INTO btc_chain_tip (blockchain, height, hash, synced_at) VALUES ('BitcoinRegtest', 210, 'r', now())`,
+    );
+    await db.query(
+      `INSERT INTO btc_fee_estimate (blockchain, estimates, synced_at) VALUES ('BitcoinRegtest', '{"2": 1.2}', now())`,
+    );
+    await expect(regtest.tipHeight()).resolves.toBe(210);
+    await expect(regtest.recommendedFees()).resolves.toMatchObject({ fastestFee: 2, minimumFee: 2 });
+    await expect(chain.tipHeight()).resolves.toBe(900000);
   });
 
   it('reads open requests in turns, at most ten per account, so older requests of other accounts cannot keep one out', async () => {

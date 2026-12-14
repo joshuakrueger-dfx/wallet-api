@@ -75,7 +75,9 @@ function addressesWith(families: WalletFamilies) {
     ),
   };
   return {
-    service: new AddressesService(repository as any, dataSource as any, families, acceptingSparkProofs()),
+    service: new AddressesService(repository as any, dataSource as any, families, acceptingSparkProofs(), {
+      network: 'mainnet',
+    }),
     repository,
     dataSource,
   };
@@ -310,6 +312,7 @@ describe('GET /v1/wallet/config', () => {
     expect(body).toEqual({
       families: { ...ENVIRONMENT_CONFIGS.loc.walletFamilies },
       features: { ...ENVIRONMENT_CONFIGS.loc.walletFeatures },
+      sparkNetwork: 'mainnet',
     });
     expect(Object.keys(body.families).sort()).toEqual([...WALLET_FAMILIES].sort());
     expect(Object.keys(body.features).sort()).toEqual([...WALLET_FEATURES].sort());
