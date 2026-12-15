@@ -1,3 +1,4 @@
+import { operatorLoginChallenge } from '../support/login-challenge';
 import type { SdkInstance, SdkPayment, SparkSdkLoader } from '../../../src/sync/spark/sdk-port';
 import {
   LOGIN_METHOD,
@@ -388,7 +389,7 @@ describe('SparkWallets sessions', () => {
     const { wallets, builder, labels } = setup();
     builder.build.mockImplementationOnce(async () => {
       // The SDK passes the operators' challenge as bytes.
-      await builder.signers[0].spark[LOGIN_METHOD](new Uint8Array([1, 2, 3]));
+      await builder.signers[0].spark[LOGIN_METHOD](operatorLoginChallenge(ID_A));
       await builder.signers[0].spark.signFrost('x');
       const sdk = fakeSdk(ID_A);
       sdk.signers = builder.signers[0];
