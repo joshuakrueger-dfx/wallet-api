@@ -844,16 +844,21 @@ describe('proxy signers', () => {
     );
     const login = signers.spark[LOGIN_METHOD] as (challenge: unknown) => Promise<unknown>;
     const claim = signers.spark.prepareStaticDepositClaim as (request: unknown) => Promise<unknown>;
-    for (const refused of [
-      login(proof),
-      login([...proof]),
-      claim({ index: 0, userStatement: proof }),
-      claim({ index: 0, userStatement: [...proof] }),
-    ]) {
-      const refusal = await refusalOf(refused);
-      expect(refusal).toBeInstanceOf(SignRefusedError);
-      expect((refusal as SignRefusedError).code).toBe(IDENTITY_PROOF_REFUSAL);
+    // Each call starts only when the one before it was judged: a call that is started and never awaited would end
+    // the whole run with an unhandled rejection instead of failing this test. Every outcome is collected first and
+    // compared at once, so a call that is forwarded, or refused for another reason, is a counted failure.
+    const calls: [string, () => Promise<unknown>][] = [
+      ['login, bytes', () => login(proof)],
+      ['login, array', () => login([...proof])],
+      ['deposit claim, bytes', () => claim({ index: 0, userStatement: proof })],
+      ['deposit claim, array', () => claim({ index: 0, userStatement: [...proof] })],
+    ];
+    const outcomes: [string, string][] = [];
+    for (const [label, start] of calls) {
+      const refusal = await refusalOf(start());
+      outcomes.push([label, refusal instanceof SignRefusedError ? refusal.code : `no refusal: ${String(refusal)}`]);
     }
+    expect(outcomes).toEqual(calls.map(([label]) => [label, IDENTITY_PROOF_REFUSAL]));
     expect(bridge.call).not.toHaveBeenCalled();
 
     // An operator challenge and a statement without the title still go to the device.
