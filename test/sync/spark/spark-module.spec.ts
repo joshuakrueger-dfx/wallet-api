@@ -1,5 +1,10 @@
 import type { SparkSdkLoader } from '../../../src/sync/spark/sdk-port';
-import { SPARK_JOBS, SPARK_PURGE_INTERVAL_MS, sparkModule } from '../../../src/sync/spark/spark-module';
+import {
+  SPARK_JOBS,
+  SPARK_PURGE_INTERVAL_MS,
+  claimLeafSources,
+  sparkModule,
+} from '../../../src/sync/spark/spark-module';
 import type { SyncContext } from '../../../src/sync/sync-app';
 import { SyncMetrics } from '../../../src/sync/metrics';
 import { withSwitchesAsync } from '../../environment-switches.fixtures';
@@ -86,6 +91,36 @@ describe('Spark module of the sync service', () => {
       sparkEnabled: () => true,
     })(storage);
     await expect(byDefault.stop?.()).resolves.toBeUndefined();
+  });
+
+  it('makes the source of claim leaves from the storage and the coordinator of the SDK configuration', async () => {
+    const frame = (message: Buffer) => {
+      const head = Buffer.alloc(5);
+      head.writeUInt32BE(message.length, 1);
+      return Buffer.concat([head, message]);
+    };
+    const coordinator = `03${'c0'.repeat(32)}`;
+    const identity = `02${'ab'.repeat(32)}`;
+    const sdkConfig = {
+      network: 'regtest',
+      sparkConfig: {
+        coordinatorIdentifier: '01',
+        signingOperators: [{ identifier: '01', address: 'http://spark-proxy:8535', identityPublicKey: coordinator }],
+      },
+    };
+    const storage = new RecordingDb(() => [{ token: 'session-token', expiration: Date.now() / 1000 + 60 }]);
+    const urls: string[] = [];
+    const source = claimLeafSources(storage, async (url) => {
+      urls.push(url);
+      return new Response(new Uint8Array(frame(Buffer.alloc(0))), { status: 200 });
+    })(sdkConfig);
+    await expect(source?.(identity, { transferId: '019c5a1e-3d2b-7a90-8f4e-6b1c2d3e4f50' })).resolves.toEqual(
+      new Map(),
+    );
+    expect(urls).toEqual(['http://spark-proxy:8535/spark.SparkService/query_all_transfers']);
+    expect(storage.calls[0].params).toEqual([Buffer.from(identity, 'hex'), Buffer.from(coordinator, 'hex')]);
+    // A configuration that names no coordinator gives no source: nobody is asked.
+    expect(claimLeafSources(storage)({ network: 'regtest' })).toBeUndefined();
   });
 
   it('opens no storage connection while the SDK keeps its state in a directory', async () => {

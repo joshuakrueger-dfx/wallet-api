@@ -10,13 +10,14 @@ import {
 import { Queryable, SyncDatabase } from '../database';
 import type { SyncLogger } from '../logger';
 import type { SyncModuleFactory } from '../sync-app';
+import { ClaimFetch, OperatorClaimLeaves, claimOperators } from './claim-leaves';
 import { SparkSdkLoader } from './sdk-port';
 import { SignBridge, SignRequestStore } from './sign-bridge';
 import { PostgresLeafStore } from './sign-context';
 import { SparkChainService } from './spark-chain-service';
 import { readSparkSyncConfig } from './spark-config';
 import { SparkSyncStore } from './spark-store';
-import { SparkWallets } from './spark-wallets';
+import { ClaimLeafSource, SparkWallets } from './spark-wallets';
 
 /** Closed sign requests are purged once an hour. */
 export const SPARK_PURGE_INTERVAL_MS = 3_600_000;
@@ -37,7 +38,28 @@ export type SparkModuleDependencies = {
   listenOptions?: ListenOptions;
   /** Opens the connection to the SDK's Postgres storage the leaf data is read from; `SyncDatabase.connect` by default. */
   connectStorage?: (url: string, log: SyncLogger) => Queryable & { close(): Promise<void> };
+  /** The HTTP call to the coordinator for the leaves of a pending transfer; `fetch` by default. */
+  claimFetch?: ClaimFetch;
 };
+
+/**
+ * Makes, for the configuration the SDK instances are built with, the source of the leaves of pending transfers over
+ * `storage` (the SDK's Postgres storage, for the operator session) and the operators of that configuration;
+ * undefined for a configuration that names no coordinator it can ask.
+ */
+export function claimLeafSources(
+  storage: Queryable,
+  claimFetch?: ClaimFetch,
+): (sdkConfig: unknown) => ClaimLeafSource | undefined {
+  return (sdkConfig) => {
+    const operators = claimOperators(sdkConfig);
+    if (!operators) {
+      return undefined;
+    }
+    const source = new OperatorClaimLeaves(storage, operators, claimFetch);
+    return (identityPublicKey, request) => source.leaves(identityPublicKey, request);
+  };
+}
 
 /**
  * The Spark part of the sync service (docs/spark-spike.md, step S2): the Breez SDK in server mode, one instance per live
@@ -73,6 +95,9 @@ export function sparkModule(deps: SparkModuleDependencies = { loader: new SparkS
       chain: new SparkChainService(db),
       log,
       leaves: storage && new PostgresLeafStore(storage),
+      // The leaves of a claim come from the coordinator of the operators the SDK instances are built with, asked with
+      // the operator session each instance keeps in the same storage.
+      claimLeaves: storage && claimLeafSources(storage, deps.claimFetch),
     });
     const listener = new DatabaseListener(
       config.databaseUrl,

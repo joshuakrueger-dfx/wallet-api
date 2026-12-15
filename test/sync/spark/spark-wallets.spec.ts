@@ -1,3 +1,4 @@
+import { ClaimLeavesError } from '../../../src/sync/spark/claim-leaves';
 import type { SdkInstance, SdkPayment, SparkSdkLoader } from '../../../src/sync/spark/sdk-port';
 import {
   LOGIN_METHOD,
@@ -127,18 +128,25 @@ function setup(
     maxOpenWallets?: number;
     /** False: the wallets get no store of their own leaves (the SDK keeps its state in a directory). */
     leafStore?: boolean;
-    /** False: the wallets get no source of the leaves of pending transfers. */
-    claimSource?: boolean;
+    /** False: the configuration names no operator to ask; `none`: the wallets are given no source at all. */
+    claimSource?: false | 'none';
   } = {},
 ) {
   // The wallets' own leaves and their values; `leaf-a` is the one leaf of the fake SDK's package (1000 + 3 sats).
   const leafValues = new Map<string, number>([['leaf-a', 1003]]);
   const leaves = fakeLeaves(leafValues);
-  // The leaves of pending transfers: every leaf a claim names, worth 500 sats.
+  // The leaves of pending transfers, as the coordinator would answer them: every leaf a claim names, worth 500 sats.
   const claimLeaves = jest.fn(
-    async (_identity: string, _request: unknown, leafIds: readonly string[]) =>
-      new Map<string, unknown>(leafIds.map((id) => [id, storedNode(id, 500)])),
+    async (_identity: string, request: unknown) =>
+      new Map<string, unknown>(
+        (request as { leaves: { nodeId: { id: string } }[] }).leaves.map(({ nodeId }) => [
+          nodeId.id,
+          contextLeaf(nodeId.id, 500),
+        ]),
+      ),
   );
+  // The source is made from the configuration the SDK instances are built with.
+  const claimSourceFor = jest.fn((_sdkConfig: unknown) => (options.claimSource === false ? undefined : claimLeaves));
   const sdks = new Map<string, FakeSdk>([
     [ID_A, fakeSdk(ID_A)],
     [ID_B, fakeSdk(ID_B)],
@@ -226,7 +234,7 @@ function setup(
     chain,
     log,
     ...(options.leafStore === false ? {} : { leaves }),
-    ...(options.claimSource === false ? {} : { claimLeaves }),
+    ...(options.claimSource === 'none' ? {} : { claimLeaves: claimSourceFor }),
     now: () => clock.now,
   });
   return {
@@ -234,6 +242,7 @@ function setup(
     leafValues,
     leaves,
     claimLeaves,
+    claimSourceFor,
     store,
     module,
     configs,
@@ -1862,7 +1871,7 @@ describe('SparkWallets jobs', () => {
     });
 
     it('forwards a claim with the data of the leaves of its transfer', async () => {
-      const { wallets, sdk, bridge, claimLeaves } = await opened();
+      const { wallets, sdk, bridge, claimLeaves, claimSourceFor, configs } = await opened();
       const request = { transferId: 't0', leaves: [requestLeaf('in-1'), requestLeaf('in-2')] };
       sdk.syncWallet.mockImplementationOnce(async () => {
         await signer(sdk).prepareClaim(request);
@@ -1870,7 +1879,11 @@ describe('SparkWallets jobs', () => {
       });
       await wallets.syncAll();
       await wallets.idle();
-      expect(claimLeaves.mock.calls).toEqual([[ID_A, request, ['in-1', 'in-2']]]);
+      // The source is made once, from the configuration the SDK instance is built with (it names the operators).
+      expect(claimSourceFor).toHaveBeenCalledTimes(1);
+      expect(claimSourceFor.mock.calls[0][0]).toEqual(configs[0]);
+      expect(configs[0]).toMatchObject({ network: 'mainnet', useDefaultExternalInputParsers: false });
+      expect(claimLeaves.mock.calls).toEqual([[ID_A, request]]);
       expect(bridge.call.mock.calls.filter((call) => call[3] === 'prepareClaim')).toEqual([
         [
           A,
@@ -1883,15 +1896,64 @@ describe('SparkWallets jobs', () => {
       ]);
     });
 
-    it.each([
-      ['there is no source of the leaves of pending transfers', { claimSource: false }, 'in-1'],
-      ['the source does not know a leaf of the claim', {}, 'in-unknown'],
-    ])('asks no device for a claim and says why when %s', async (_label, options, leafId) => {
+    it.each<[string, Parameters<typeof setup>[0], string, unknown]>([
+      [
+        'the wallets are given no source of the leaves of pending transfers',
+        { claimSource: 'none' },
+        'in-1',
+        undefined,
+      ],
+      ['the configuration names no operator to ask', { claimSource: false }, 'in-1', undefined],
+      ['the operator does not answer a leaf of the claim', {}, 'in-unknown', new Map()],
+      ['the operator answers the leaf of another id', {}, 'in-1', new Map([['in-1', contextLeaf('in-2', 500)]])],
+      [
+        'the entry of a leaf is not in the form the device reads',
+        {},
+        'in-1',
+        new Map([['in-1', storedNode('in-1', 500)]]),
+      ],
+      [
+        'the entry of a leaf carries a field the device does not know',
+        {},
+        'in-1',
+        new Map([['in-1', { ...contextLeaf('in-1', 500), value: 500 }]]),
+      ],
+      [
+        'the transaction of a leaf is in upper case',
+        {},
+        'in-1',
+        new Map([['in-1', { ...contextLeaf('in-1', 500), nodeTx: 'AB' }]]),
+      ],
+      [
+        'the direct transaction of a leaf is no hex',
+        {},
+        'in-1',
+        new Map([['in-1', { ...contextLeaf('in-1', 500), directTx: 'x' }]]),
+      ],
+      [
+        'the sequence of a leaf is no number',
+        {},
+        'in-1',
+        new Map([['in-1', { ...contextLeaf('in-1', 500), refundSequence: '1' }]]),
+      ],
+      [
+        'the verifying key of a leaf is no key',
+        {},
+        'in-1',
+        new Map([['in-1', { ...contextLeaf('in-1', 500), verifyingKey: 'ab' }]]),
+      ],
+      [
+        'the verifying key of a leaf is no text',
+        {},
+        'in-1',
+        new Map([['in-1', { ...contextLeaf('in-1', 500), verifyingKey: 7 }]]),
+      ],
+      ['the entry of a leaf is no object', {}, 'in-1', new Map([['in-1', 'x']])],
+    ])('asks no device for a claim and says why when %s', async (_label, options, leafId, answered) => {
       const { wallets, store, sdk, bridge, claimLeaves } = await opened(options);
-      claimLeaves.mockImplementation(
-        async (_identity, _request, ids) =>
-          new Map<string, unknown>(ids.filter((id) => id !== 'in-unknown').map((id) => [id, storedNode(id, 500)])),
-      );
+      if (answered) {
+        claimLeaves.mockResolvedValue(answered as Map<string, unknown>);
+      }
       sdk.syncWallet.mockImplementationOnce(async () => {
         await signer(sdk)
           .prepareClaim({ transferId: 't0', leaves: [requestLeaf(leafId)] })
@@ -1902,6 +1964,53 @@ describe('SparkWallets jobs', () => {
       await wallets.idle();
       expect(bridge.call.mock.calls.filter((call) => call[3] === 'prepareClaim')).toEqual([]);
       expect(store.setWalletState.mock.calls).toEqual([[A, { status: 'ready', errorCode: 'claim-sign-context' }]]);
+    });
+
+    it('forwards a claim whose leaves have a direct transaction, and none that names a leaf twice', async () => {
+      const { wallets, sdk, bridge, claimLeaves } = await opened();
+      const withDirect = { ...contextLeaf('in-1', 500), directTx: contextLeaf('x', 499).nodeTx };
+      claimLeaves.mockResolvedValue(new Map<string, unknown>([['in-1', withDirect]]));
+      const outcomes: unknown[] = [];
+      sdk.syncWallet.mockImplementationOnce(async () => {
+        for (const leaves of [[requestLeaf('in-1')], [requestLeaf('in-1'), requestLeaf('in-1')], []]) {
+          outcomes.push(
+            await signer(sdk)
+              .prepareClaim({ transferId: 't0', leaves })
+              .then(
+                () => 'forwarded',
+                (error: SignRefusedError) => error.code,
+              ),
+          );
+        }
+        return {};
+      });
+      await wallets.syncAll();
+      await wallets.idle();
+      expect(outcomes).toEqual(['forwarded', 'sign-context', 'sign-context']);
+      expect(
+        bridge.call.mock.calls.filter((call) => call[3] === 'prepareClaim').map((call) => (call as unknown[])[5]),
+      ).toEqual([{ purpose: 'claim', leaves: [withDirect] }]);
+    });
+
+    it.each([
+      ['with its code', new ClaimLeavesError('no-session'), 'no-session'],
+      ['for another reason', new Error('boom with an address'), 'unknown'],
+    ])('asks no device for a claim when the leaves cannot be read, and logs why %s', async (_label, error, code) => {
+      const { wallets, store, sdk, bridge, claimLeaves, log } = await opened();
+      claimLeaves.mockRejectedValue(error);
+      sdk.syncWallet.mockImplementationOnce(async () => {
+        await signer(sdk)
+          .prepareClaim({ transferId: 't0', leaves: [requestLeaf('in-1')] })
+          .catch(() => undefined);
+        throw new Error('Signer error: external signer failed');
+      });
+      await wallets.syncAll();
+      await wallets.idle();
+      expect(bridge.call.mock.calls.filter((call) => call[3] === 'prepareClaim')).toEqual([]);
+      expect(store.setWalletState.mock.calls).toEqual([[A, { status: 'ready', errorCode: 'claim-sign-context' }]]);
+      expect(log.entries.filter((entry) => entry.message === 'spark claim leaves not read')).toEqual([
+        expect.objectContaining({ fields: { code } }),
+      ]);
     });
 
     it('asks no device for a leaf swap without the data of its leaves', async () => {

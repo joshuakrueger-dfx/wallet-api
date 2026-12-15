@@ -231,6 +231,46 @@ export function leafContext(
   return { context: { purpose, leaves }, values };
 }
 
+const TX_HEX = /^(?:[0-9a-f]{2})+$/;
+const isTxHex = (value: unknown) =>
+  typeof value === 'string' && value.length <= 2 * MAX_CONTEXT_TX_BYTES && TX_HEX.test(value);
+
+/** True for an entry in exactly the form of `SignLeaf` for the leaf `leafId`: its fields, their forms, nothing else. */
+function isSignLeaf(leafId: string, leaf: unknown): leaf is SignLeaf {
+  if (!isRecord(leaf) || leaf.leafId !== leafId) {
+    return false;
+  }
+  const { nodeTx, directTx, refundSequence, verifyingKey, ...rest } = leaf;
+  const direct = !Object.prototype.hasOwnProperty.call(leaf, 'directTx') || isTxHex(directTx);
+  return (
+    Object.keys(rest).join() === 'leafId' &&
+    isTxHex(nodeTx) &&
+    direct &&
+    isU32(refundSequence) &&
+    typeof verifyingKey === 'string' &&
+    PUBLIC_KEY.test(verifyingKey)
+  );
+}
+
+/**
+ * The context (purpose `claim`) of the leaves `leafIds` a claim brings to the wallet, from the entries a source of
+ * pending transfers answered (`claim-leaves.ts`): exactly these leaves, each once, in this order. Undefined when
+ * there is none to hand over: no leaf or more than the cap, a leaf twice, or a leaf without an entry in the form the
+ * device reads.
+ */
+export function claimContext(
+  leafIds: readonly string[],
+  leaves: ReadonlyMap<string, unknown>,
+): SignContext | undefined {
+  if (leafIds.length === 0 || leafIds.length > MAX_CONTEXT_LEAVES || new Set(leafIds).size !== leafIds.length) {
+    return undefined;
+  }
+  const entries = leafIds.map((leafId) => leaves.get(leafId));
+  return entries.every((leaf, index) => isSignLeaf(leafIds[index], leaf))
+    ? { purpose: 'claim', leaves: entries as SignLeaf[] }
+    : undefined;
+}
+
 /** The id of an SDK `ExternalTreeNodeId` (`{ id }`), or undefined. */
 function nodeId(value: unknown): string | undefined {
   const id = isRecord(value) ? value.id : undefined;

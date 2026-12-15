@@ -1,4 +1,5 @@
 import type { SyncLogger } from '../logger';
+import { ClaimLeavesError } from './claim-leaves';
 import {
   SPARK_NETWORK,
   SdkChainService,
@@ -27,6 +28,7 @@ import {
   SIGN_CONTEXT_REFUSAL,
   SignContext,
   SignPurpose,
+  claimContext,
   leafContext,
   minimalSwapLeaves,
   signLeaf,
@@ -35,7 +37,7 @@ import {
 } from './sign-context';
 import { decodeSparkValue, encodeSparkValue } from './spark-codec';
 import type { SparkSyncConfig } from './spark-config';
-import { buildSparkSdk } from './spark-sdk-build';
+import { buildSparkSdk, sparkSdkConfig } from './spark-sdk-build';
 import { ConfirmedSwap, LiveSession, ReceiveRequest, SendRequest, SparkSyncStore, StoredPayment } from './spark-store';
 
 type EnabledConfig = Extract<SparkSyncConfig, { enabled: true }>;
@@ -254,15 +256,11 @@ type Wallet = {
 };
 
 /**
- * Answers the nodes (`TreeNode`, in the stored form `signLeaf` reads) of the leaves a `prepareClaim` request brings
- * to the wallet `identityPublicKey`, by leaf id. They are the leaves of a pending transfer, which the wallet does not
- * hold yet, so they are not in the SDK's leaf store; SDK 0.28.3 hands them to nobody (docs/spark-spike.md, 6.3).
+ * Answers the context entries of the leaves a `prepareClaim` request brings to the wallet `identityPublicKey`, by
+ * leaf id. They are the leaves of a pending transfer, which the wallet does not hold yet, so they are not in the
+ * SDK's leaf store; the sync service asks the operators for them (`claim-leaves.ts`, docs/spark-spike.md, 6.3).
  */
-export type ClaimLeafSource = (
-  identityPublicKey: string,
-  request: unknown,
-  leafIds: readonly string[],
-) => Promise<Map<string, unknown>>;
+export type ClaimLeafSource = (identityPublicKey: string, request: unknown) => Promise<Map<string, unknown>>;
 
 export type SparkWalletsDependencies = {
   config: EnabledConfig;
@@ -276,8 +274,11 @@ export type SparkWalletsDependencies = {
    * keeps its state in a directory) no context can be handed over, and a send ends `sign-context`.
    */
   leaves?: LeafStore;
-  /** The leaves of pending transfers, for the sign context of claims. Without it a claim ends `sign-context`. */
-  claimLeaves?: ClaimLeafSource;
+  /**
+   * Makes the source of the leaves of pending transfers, for the sign context of claims, from the configuration the
+   * SDK instances are built with (it names the operators). Without a source a claim ends `sign-context`.
+   */
+  claimLeaves?: (sdkConfig: unknown) => ClaimLeafSource | undefined;
   now?: () => number;
 };
 
@@ -331,6 +332,8 @@ export class SparkWallets {
   private readonly waitingSince = new Map<string, number>();
   /** Accounts whose live session was refused because another account's wallet holds its identity. */
   private readonly identityRefused = new Set<string>();
+  /** The source of claim leaves: undefined until the SDK is loaded, null when there is none. */
+  private claimSource?: ClaimLeafSource | null;
   private readonly opens: Limiter;
   private readonly now: () => number;
   /** The idle time and the lease (see the constants): at least two sync intervals each. */
@@ -522,6 +525,11 @@ export class SparkWallets {
     try {
       await this.deps.store.setWalletState(accountId, { status: 'connecting' });
       const module = await this.deps.loader.load();
+      // The source of claim leaves is made once, from the configuration every instance is built with.
+      if (this.claimSource === undefined) {
+        const sdkConfig = sparkSdkConfig(module, { network: SPARK_NETWORK, apiKey: this.deps.config.apiKey });
+        this.claimSource = this.deps.claimLeaves?.(sdkConfig) ?? null;
+      }
       const signers = proxySigners(
         this.deps.bridge,
         accountId,
@@ -916,8 +924,19 @@ export class SparkWallets {
     if (purpose === 'swap') {
       return (await this.ownContext(identityPublicKey, purpose, leafIds))?.context;
     }
-    const nodes = await this.deps.claimLeaves?.(identityPublicKey, request, leafIds);
-    return nodes && leafContext(purpose, leafIds, nodes)?.context;
+    if (!this.claimSource) {
+      return undefined;
+    }
+    try {
+      return claimContext(leafIds, await this.claimSource(identityPublicKey, request));
+    } catch (error) {
+      // Without the leaves there is no context, and the claim is refused before a device is asked; the transfer
+      // stays pending and the next sync tries again.
+      this.deps.log.warn('spark claim leaves not read', {
+        code: error instanceof ClaimLeavesError ? error.code : 'unknown',
+      });
+      return undefined;
+    }
   }
 
   /**

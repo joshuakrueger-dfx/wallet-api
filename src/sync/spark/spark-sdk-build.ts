@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { SdkChainService, SdkInstance, SdkModule, SdkSignerObject } from './sdk-port';
+import { SdkChainService, SdkConfig, SdkInstance, SdkModule, SdkSignerObject } from './sdk-port';
 import { sparkFiatService, sparkLnurlClient } from './spark-chain-service';
 import type { SparkSyncConfig } from './spark-config';
 
@@ -26,6 +26,24 @@ export type SparkSdkBuild = {
  * storage keeps each identity in a directory of its own.
  */
 export async function buildSparkSdk(module: SdkModule, build: SparkSdkBuild): Promise<SdkInstance> {
+  const config = sparkSdkConfig(module, build);
+  let builder = module.SdkBuilder.newWithSigner(config, build.signers.breez, build.signers.spark)
+    .withChainService(build.chain)
+    .withFiatService(sparkFiatService)
+    .withLnurlClient(sparkLnurlClient);
+  builder =
+    build.storage.kind === 'postgres'
+      ? builder.withStorageBackend(module.postgresStorage(module.defaultPostgresStorageConfig(build.storage.url)))
+      : await builder.withDefaultStorage(join(build.storage.path, build.identityPublicKey));
+  return builder.build();
+}
+
+/**
+ * The configuration the SDK instance of a wallet is built with: the server preset of the network with the settings
+ * below. It also names the operators the instance talks to (`sparkConfig`), which is where the sync service asks for
+ * the leaves of a pending transfer (`claim-leaves.ts`).
+ */
+export function sparkSdkConfig(module: SdkModule, build: Pick<SparkSdkBuild, 'network' | 'apiKey'>): SdkConfig {
   const config = module.defaultServerConfig(build.network);
   if (build.apiKey !== undefined) {
     config.apiKey = build.apiKey;
@@ -39,13 +57,5 @@ export async function buildSparkSdk(module: SdkModule, build: SparkSdkBuild): Pr
   // (`signMessage`), on the SDK's own HTTP client, not the one of `withLnurlClient`. The sync service registers no
   // Lightning address, so the SDK gets no domain and builds no client for such a server.
   config.lnurlDomain = undefined;
-  let builder = module.SdkBuilder.newWithSigner(config, build.signers.breez, build.signers.spark)
-    .withChainService(build.chain)
-    .withFiatService(sparkFiatService)
-    .withLnurlClient(sparkLnurlClient);
-  builder =
-    build.storage.kind === 'postgres'
-      ? builder.withStorageBackend(module.postgresStorage(module.defaultPostgresStorageConfig(build.storage.url)))
-      : await builder.withDefaultStorage(join(build.storage.path, build.identityPublicKey));
-  return builder.build();
+  return config;
 }
