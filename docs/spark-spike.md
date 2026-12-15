@@ -383,11 +383,11 @@ lower case, and there is no other field:
 
 Where it travels, and where the leaf data comes from:
 
-| Purpose | Travels as                                                                               | The leaves                                                   | Source of their data                                                                      |
-| ------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `send`  | `signContext` of the send (`GET send/:id` and every other send route), next to `package` | the leaves of `package.prepareTransfer`                      | the SDK's leaf store                                                                      |
-| `swap`  | `request.context` of a `prepareTransfer` sign request, next to `request.args`            | the leaves the swap gives to the service provider            | the SDK's leaf store                                                                      |
-| `claim` | `request.context` of a `prepareClaim` sign request, next to `request.args`               | the leaves the claim brings to the wallet (`nodeId` of each) | the leaves of the pending transfer; **no source in this service yet**, see "Claims" below |
+| Purpose | Travels as                                                                               | The leaves                                                   | Source of their data                                                                       |
+| ------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `send`  | `signContext` of the send (`GET send/:id` and every other send route), next to `package` | the leaves of `package.prepareTransfer`                      | the SDK's leaf store                                                                       |
+| `swap`  | `request.context` of a `prepareTransfer` sign request, next to `request.args`            | the leaves the swap gives to the service provider            | the SDK's leaf store                                                                       |
+| `claim` | `request.context` of a `prepareClaim` sign request, next to `request.args`               | the leaves the claim brings to the wallet (`nodeId` of each) | the coordinator of the wallet's operators, asked for the pending transfer ("Claims" below) |
 
 A `signFrost` request carries no context: the device signs a FROST job only when its hash is one it computed from the
 context of the `prepareTransfer`, `prepareClaim` or package of the same job. The endpoints hand the context through
@@ -407,10 +407,11 @@ their consensus bytes. Three things follow:
   node, no context is handed over, and the send ends `sign-context`. It fails closed, on both sides.
 - With `SPARK_STORAGE` as a directory the SDK keeps its leaves in a file this service does not read: every send ends
   `sign-context`. Sending needs the Postgres storage.
-- The stored form was read from the SDK's source (`TreeNode` in `crates/spark/src/tree/mod.rs`, serialized with
-  `serde_wasm_bindgen`, which is human-readable, and stored with `JSON.stringify`); it was not captured from a wallet
-  with leaves. A wrong reading gives bytes the device rejects (`leaf-script`, or hashes that fit nothing), never a
-  signature.
+- The stored form is the JSON of the SDK's `TreeNode` (`crates/spark/src/tree/mod.rs`, serialized human-readable
+  and stored with `JSON.stringify`). It is pinned by leaves captured from a wallet
+  (`test/sync/spark/fixtures/claim-leaves-live.json`): for each of them the stored node transaction, written as
+  consensus bytes, equals the raw bytes the operator sends. A wrong reading would give bytes the device rejects
+  (`leaf-script`, or hashes that fit nothing), never a signature.
 
 **A request without a context is not written.** With its context source the proxy signer writes a `prepareTransfer`
 or a `prepareClaim` as a sign request only together with the context of exactly its leaves. When there is none to hand
@@ -423,29 +424,47 @@ with `claim-sign-context`, as for the size refusals ([sync-service.md](sync-serv
 the values in the node transactions whose hashes it signs. The sync service reads the same values from the stored
 nodes and stores no package for which that does not hold (`package-value`); the device checks it again.
 
-**Claims: what is missing.** The leaves of a claim are those of a pending transfer. The wallet does not hold them
-yet, so they are not in the SDK's leaf store before the claim, and SDK `0.28.3` hands them to nothing outside itself:
-the SDK reads the transfer from the operators (`query_pending_transfers`, `query_transfer`; `TransferLeaf` with the
-leaf's `TreeNode` and its `intermediate_refund_tx`, whose input 0 carries the sequence a claim counts from), keeps it
-in memory and calls `prepareClaim` with the leaf ids. `SparkWallets` takes a source for them (`claimLeaves`:
-identity, the request, the leaf ids; it answers the nodes in the stored form), and with one a `prepareClaim` travels
-with its `claim` context. No such source is built. Without one **every claim is refused by the proxy signer
-(`sign-context`), and so the wallet receives nothing: not a payment, and not the leaves a leaf swap returns**. That is
-what the device at the pinned rule does with any claim that brings no context; the proxy only does not ask. The ways
-to a source, none of them a change of the SDK core:
+**Claims: the coordinator is asked.** The leaves of a claim are those of a pending transfer. The wallet does not
+hold them yet, so they are not in the SDK's leaf store before the claim, and SDK `0.28.3` hands them to nothing
+outside itself: it reads the transfer from the operators, keeps it in memory and calls `prepareClaim` with the leaf
+ids. The sync service therefore asks for them where the SDK got them (`src/sync/spark/claim-leaves.ts`):
 
-1. The sync service asks the operators itself: one authenticated `query_all_transfers` for the transfer id of the
-   request, over gRPC-web, decoded from the public protos (`TransferLeaf.leaf.node_tx`, `.direct_tx`,
-   `.verifying_public_key` and `intermediate_refund_tx` are raw bytes there). It needs the operator session of the
-   wallet, which the SDK keeps in its session store, or a login of its own (one more `signAuthenticationChallenge`
-   for the device). This is the honest way and the one to build; it could not be tested against operators from this
-   repository's test setup.
-2. Breez keeps the `TreeNode` in `ExternalClaimLeafInput` and `ExternalTransferLeafInput` (a change of the binding,
-   `crates/breez-sdk/core/src/signer/external_spark_types.rs`); the proxy signer would then read the data from the
-   request itself. A feature request, not something this service can do with the pinned SDK.
-3. Not taken: the SDK logs the leaves it is about to claim at trace level (`Claiming transfer with leaves`,
-   `crates/spark/src/services/transfer.rs`) in Rust's debug form. Reading leaf data out of log text is no interface
-   and was rejected.
+- **Whom.** The coordinator of the operators the SDK instance is built with: `sparkConfig.coordinatorIdentifier` and
+  `signingOperators` of the SDK configuration (`sparkSdkConfig`), the same set the instance talks to. No address
+  comes from anywhere else.
+- **What.** `spark.SparkService/query_all_transfers` with a `TransferFilter` of the transfer id of the
+  `prepareClaim` request, the network, and the wallet as sender or receiver: the call and the filter of the SDK's own
+  `query_transfer`. It is made once per `prepareClaim`, in whatever job asks: a sync (`claim`), or a send, whose leaf
+  swap ends with the claim of the leaves that come back.
+- **How.** gRPC-web over `fetch` (`application/grpc-web+proto`), the SDK's own transport in Node; no redirect is
+  followed, the answer has ten seconds and at most one megabyte.
+- **With which right.** The operator session of that wallet's SDK instance: the token the SDK stored in
+  `brz_sessions` of its Postgres storage after the device signed the coordinator's login challenge, sent as the
+  `authorization` header as the SDK sends it. The sync service has no credential of its own and makes no login of its
+  own; without a session that has not run out it asks nobody (the SDK logs in again with its next call, and the next
+  sync claims). Nothing is written.
+- **The mapping.** Of each `TransferLeaf`: `leaf.id` is `leafId`, `leaf.node_tx` is `nodeTx` and `leaf.direct_tx`
+  is `directTx` (raw bytes as they come; absent when empty), `leaf.verifying_public_key` is `verifyingKey`, and
+  `refundSequence` is the sequence of input 0 of `intermediate_refund_tx`, the refund the sender signed to the
+  receiver, which is the refund the SDK's claim counts from. The context names exactly the leaves of the request, in
+  its order.
+
+When the leaves cannot be read (no session, no answer, an answer that is no answer of this call, a leaf the answer
+does not name), there is no context, the `prepareClaim` is refused before a sign request is written
+(`sign-context`), the reason is logged as a short code, and the transfer stays pending for the next sync. With
+`SPARK_STORAGE` as a directory there is no session to read, so nothing is claimed, as nothing is sent.
+
+**Measured against real operators** (2026-12-15; `spark-spike/claim-context-live/`, section 8): on a local Spark
+network of three operators, a service provider and two Lightning nodes, with the device package
+(`@dfx.swiss/wallet`, `SparkDeviceSession`) as the signer of the wallet. An incoming Spark transfer (one leaf) and an
+incoming Lightning payment (six leaves) were claimed with the `claim` context, and a send that needed a leaf swap
+went through the confirmation, the swap (`swap` context of one leaf), the claim of the fifteen leaves that came back
+(`claim` context, in the job of the send) and the package (`send` context of nine leaves) to a paid invoice. The
+device answered all 39 sign requests and refused none, so every hash it was asked to sign was one it had computed
+from these contexts. The answers of the coordinator and the stored leaves of that run are the fixture
+`test/sync/spark/fixtures/claim-leaves-live.json`; `claim-leaves-live.spec.ts` checks that the raw node transaction
+the operator sends is, byte for byte, the stored JSON of the same leaf written as consensus bytes. Not covered by the
+run: a leaf with a direct transaction (the operators of that network send none), the hosted operators, and mainnet.
 
 ### 6.4 The leaf swap after the confirmation
 
@@ -478,7 +497,9 @@ device refuses such a swap (`swap-not-minimal`: without its smallest leaf the se
 total). The sync service therefore takes the leaves the total does not need out of the swap package, smallest first
 (`minimalSwapLeaves`), before the value is shown and before the swap is signed; the SDK publishes a swap by the
 leaves its package names. A swap that still gives away more than 1,000,000 sats (one large leaf) is not asked for.
-Taking leaves out of the SDK's package is done on the package's public data; it was not run against the SSP.
+Taking leaves out of the SDK's package is done on the package's public data. In the run against a local network
+(6.3) the SDK named leaves worth more than the swap needed, the sync service asked for a swap of one leaf of 16,384
+sats, and the service provider and the operators carried it out.
 
 **States of a send, and what ends it.** No status was added: a send that waits for its swap is `prepared` without a
 package.
@@ -534,7 +555,8 @@ share goes to the pinned operators. What neither the device nor this service can
   service and the service provider together can keep what the swap gives away: at most 1,000,000 sats, and no leaf
   the payment does not need. The operators do not compare the two values of a swap.
 - **The server holds an operator session.** The device signs the login challenges of the operators and the service
-  provider for the sync service. With that session the server reads the wallet's leaves and transfers (privacy),
+  provider for the sync service. With that session the server reads the wallet's leaves and transfers (privacy; the sync service does so itself
+  for the leaves of a claim, 6.3),
   can cancel pending transfers of the wallet and can change its wallet settings (private mode); it moves no funds
   without the signatures above.
 - **Fake receipts and refusal of service.** Balances, the history and the state of a send are the server's word. A
@@ -668,6 +690,17 @@ API key.
 `[LNURL_DOMAIN=<domain> | NO_DOMAIN=1] node lnurl-probe.mjs` connects a fresh regtest wallet in server mode, syncs twice
 and prints the signer calls, the texts of `signMessage` and the hosts reached, per phase. With `LNURL_DOMAIN` every sync
 sends one signed read for the fresh identity to that server.
+
+`spark-spike/claim-context-live/` (section 6.3) is the run against real operators: `up.sh` brings up the Spark part of
+the app's Full-Stack harness alone (`e2e-stack/compose.spark.yml` of the services repository, with its images built
+by `e2e-stack/spark/scripts/build-images.sh`: three operators, a service provider, two Lightning nodes, one regtest
+chain; `gen-compose.py` writes the compose file), and `run.mjs` runs the sync service's code of this repository
+(`SparkWallets` with its proxy signers, the leaf store and the claim leaf source) against it with the device package
+as the signer of the wallet under test and a second wallet with the SDK's own signer as the payer. It claims a Spark
+transfer and a Lightning payment, sends through the confirmation of a leaf swap, and writes the coordinator's answers
+and the stored leaves that the fixture `test/sync/spark/fixtures/claim-leaves-live.json` was made from. The paths at
+the top of the two scripts are those of the machine it ran on. It is not the product's wiring: the endpoints are
+called in process, and the SDK is given the local network's configuration, which this service has no setting for.
 
 ## 9. Binding a Spark identity to an account
 

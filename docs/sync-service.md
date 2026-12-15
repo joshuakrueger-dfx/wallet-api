@@ -694,12 +694,15 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   the sign request of a `prepareTransfer` (purpose `swap`) and of a `prepareClaim` (purpose `claim`), as
   `request.context` next to `request.args`. For the wallet's own leaves it reads the SDK's own leaf store, the table
   `brz_tree_leaves` of the SDK's Postgres storage (`SPARK_STORAGE` as a `postgres://` URL), over a connection of its
-  own that only reads; with a directory as storage there is nothing to read, and every send ends `sign-context`. For
-  the leaves of a claim (a pending transfer) there is no source yet (`claimLeaves` of `SparkWallets`), so every
-  `prepareClaim` is refused before a sign request is written and the wallet state carries `claim-sign-context`:
-  nothing is received until that source exists (spark-spike.md, 6.3, "Claims"). A call without a context to hand
-  over is never written as a sign request (`sign-context`); a package whose leaves are not worth exactly amount plus
-  fee is not stored (`package-value`).
+  own that only reads; with a directory as storage there is nothing to read, and every send ends `sign-context`. The
+  leaves of a claim belong to a pending transfer, which the wallet does not hold yet: for them this service asks the
+  coordinator of the wallet's operators itself (`claim-leaves.ts`): `query_all_transfers` for the transfer id of
+  the `prepareClaim`, over gRPC-web, with the operator session the wallet's SDK instance keeps in the same storage
+  (`brz_sessions`), and with no credential or login of its own (spark-spike.md, 6.3, "Claims"). When the leaves
+  cannot be read, the claim is refused before a sign request is written, the wallet state carries
+  `claim-sign-context`, and the next sync tries again. A call without a context to hand over is never written as a
+  sign request (`sign-context`); a package whose leaves are not worth exactly amount plus fee is not stored
+  (`package-value`).
 - **Leaf swaps.** A wallet holds its sats in leaves of fixed values. When they do not add up to amount plus fee of a
   send, SDK `0.28.3` answers `buildUnsignedTransferPackage` with a `swap` package first: a transfer of leaves to the
   SSP, which sends leaves of the same value in the needed denominations back. The device signs such a swap only
