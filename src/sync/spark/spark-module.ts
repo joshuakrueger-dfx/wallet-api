@@ -7,9 +7,12 @@ import {
   ListenOptions,
   pgListenClient,
 } from '../database-listener';
+import { Queryable, SyncDatabase } from '../database';
+import type { SyncLogger } from '../logger';
 import type { SyncModuleFactory } from '../sync-app';
 import { SparkSdkLoader } from './sdk-port';
 import { SignBridge, SignRequestStore } from './sign-bridge';
+import { PostgresLeafStore } from './sign-context';
 import { SparkChainService } from './spark-chain-service';
 import { readSparkSyncConfig } from './spark-config';
 import { SparkSyncStore } from './spark-store';
@@ -32,6 +35,8 @@ export type SparkModuleDependencies = {
   /** The `LISTEN` connection that wakes the jobs and the signer bridge; `pg` by default. */
   listenClient?: ListenClientFactory;
   listenOptions?: ListenOptions;
+  /** Opens the connection to the SDK's Postgres storage the leaf data is read from; `SyncDatabase.connect` by default. */
+  connectStorage?: (url: string, log: SyncLogger) => Queryable & { close(): Promise<void> };
 };
 
 /**
@@ -54,6 +59,12 @@ export function sparkModule(deps: SparkModuleDependencies = { loader: new SparkS
       signTimeoutMs: spark.signTimeoutMs,
       loginSignTimeoutMs: spark.loginSignTimeoutMs,
     });
+    // The sign context of a send and of a leaf swap is read from the SDK's own leaf store, which exists as tables
+    // only in its Postgres storage: a read-only connection of its own to that database.
+    const storage =
+      spark.storage.kind === 'postgres'
+        ? (deps.connectStorage ?? SyncDatabase.connect)(spark.storage.url, log)
+        : undefined;
     const wallets = new SparkWallets({
       config: spark,
       loader: deps.loader,
@@ -61,6 +72,7 @@ export function sparkModule(deps: SparkModuleDependencies = { loader: new SparkS
       store,
       chain: new SparkChainService(db),
       log,
+      leaves: storage && new PostgresLeafStore(storage),
     });
     const listener = new DatabaseListener(
       config.databaseUrl,
@@ -95,6 +107,7 @@ export function sparkModule(deps: SparkModuleDependencies = { loader: new SparkS
         await listener.stop();
         bridge.stop();
         await wallets.closeAll();
+        await storage?.close();
       },
     };
   };

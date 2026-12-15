@@ -62,6 +62,7 @@ function fakeStore(): FakeStore {
     signSend: jest.fn(async () => true),
     refuseSend: jest.fn(async () => true),
     renewSend: jest.fn(async () => true),
+    confirmSend: jest.fn(async () => false),
     listSends: jest.fn(async () => []),
     sendByClientRequest: jest.fn(async () => undefined),
     unsettledSendTo: jest.fn(async () => undefined),
@@ -126,6 +127,9 @@ const sendRow = {
   fiat: null,
   status: 'prepared',
   package: { type: 'transfer' },
+  signContext: { purpose: 'send', leaves: [{ leafId: 'a' }] },
+  swapSats: null,
+  confirmedAt: null,
   amountSat: 1000,
   feeSat: 3,
   target: { type: 'lightning' },
@@ -581,6 +585,9 @@ describe('SparkService payments, receive and send', () => {
       clientRequestId: null,
       status: 'prepared',
       package: { type: 'transfer' },
+      // Handed through as the sync service stored it; the device reads and checks it.
+      signContext: { purpose: 'send', leaves: [{ leafId: 'a' }] },
+      swap: null,
       amountSat: 1000,
       feeSat: 3,
       target: { type: 'lightning' },
@@ -1069,11 +1076,82 @@ describe('SparkService payments, receive and send', () => {
     ['prepared but expired', sendRow, { status: 410, code: 'SparkRequestExpired' }],
     ['not prepared', { ...sendRow, status: 'requested' }, { status: 409, code: 'SparkRequestClosed' }],
     ['already signed', { ...sendRow, status: 'signed' }, { status: 409, code: 'SparkRequestClosed' }],
+    [
+      'prepared without a package, waiting for its swap',
+      { ...sendRow, package: null, signContext: null, swapSats: 1100 },
+      { status: 409, code: 'SparkRequestClosed' },
+    ],
   ])('names why a signature was not stored: %s', async (_label, row, expected) => {
     const { service, store } = setup();
     store.signSend.mockResolvedValue(false);
     store.send.mockResolvedValue(row);
     expect(await code(service.signSend(ACCOUNT, ID, {}))).toEqual(expected);
+  });
+
+  describe('a send that needs a leaf swap first', () => {
+    const waiting = { ...sendRow, package: null, signContext: null, swapSats: 1100, confirmedAt: null };
+
+    it('answers the swap the user confirms with amount and fee, and no package before it', async () => {
+      const { service, store } = setup();
+      store.send.mockResolvedValue(waiting);
+      await expect(service.send(ACCOUNT, ID)).resolves.toMatchObject({
+        status: 'prepared',
+        package: null,
+        signContext: null,
+        amountSat: 1000,
+        feeSat: 3,
+        swap: { sats: 1100, confirmedAt: null },
+      });
+      const view = (await service.send(ACCOUNT, ID)) as Record<string, unknown>;
+      // The row's own names for the swap are not answered next to `swap`.
+      expect(Object.keys(view)).not.toEqual(expect.arrayContaining(['swapSats']));
+      expect(Object.keys(view)).not.toEqual(expect.arrayContaining(['confirmedAt']));
+    });
+
+    it('stores the confirmation and answers the send with it', async () => {
+      const { service, store } = setup();
+      store.confirmSend.mockResolvedValue(true);
+      store.send.mockResolvedValue({ ...waiting, confirmedAt: AT });
+      await expect(service.confirmSend(ACCOUNT, ID)).resolves.toMatchObject({
+        id: ID,
+        swap: { sats: 1100, confirmedAt: AT.toISOString() },
+      });
+      expect(store.confirmSend.mock.calls).toEqual([[ACCOUNT, ID]]);
+    });
+
+    it('answers a send that is confirmed already as it is: the confirmation is stored once', async () => {
+      const { service, store } = setup();
+      store.confirmSend.mockResolvedValue(false);
+      // Confirmed before, with or without its package by now.
+      store.send.mockResolvedValue({ ...waiting, confirmedAt: AT });
+      await expect(service.confirmSend(ACCOUNT, ID)).resolves.toMatchObject({
+        package: null,
+        swap: { sats: 1100, confirmedAt: AT.toISOString() },
+      });
+      store.send.mockResolvedValue({ ...sendRow, swapSats: 1100, confirmedAt: AT });
+      await expect(service.confirmSend(ACCOUNT, ID)).resolves.toMatchObject({
+        package: { type: 'transfer' },
+        swap: { sats: 1100, confirmedAt: AT.toISOString() },
+      });
+    });
+
+    it.each([
+      ['unknown', undefined, { status: 404, code: 'SparkRequestNotFound' }],
+      ['prepared with its package and no swap', sendRow, { status: 409, code: 'SparkRequestClosed' }],
+      ['not prepared yet', { ...waiting, status: 'requested' }, { status: 409, code: 'SparkRequestClosed' }],
+      ['failed', { ...waiting, status: 'failed' }, { status: 409, code: 'SparkRequestClosed' }],
+      [
+        'confirmed, then signed',
+        { ...waiting, status: 'signed', confirmedAt: AT },
+        { status: 409, code: 'SparkRequestClosed' },
+      ],
+      ['run out before the confirmation', waiting, { status: 410, code: 'SparkRequestExpired' }],
+    ])('names why a confirmation was not stored: %s', async (_label, row, expected) => {
+      const { service, store } = setup();
+      store.confirmSend.mockResolvedValue(false);
+      store.send.mockResolvedValue(row);
+      expect(await code(service.confirmSend(ACCOUNT, ID))).toEqual(expected);
+    });
   });
 
   it('closes a prepared send the device will not sign with its code', async () => {

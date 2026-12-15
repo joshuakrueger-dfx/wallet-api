@@ -64,6 +64,41 @@ describe('Spark module of the sync service', () => {
     expect(loader.load).not.toHaveBeenCalled();
   });
 
+  it('opens a connection of its own to the Postgres storage of the SDK for the leaf data, and closes it when it stops', async () => {
+    const opened: string[] = [];
+    const close = jest.fn(async () => undefined);
+    const storage = { ...context(), env: { SPARK_BREEZ_API_KEY: 'k', SPARK_STORAGE: 'postgres://spark@db/spark' } };
+    const module = await sparkModule({
+      loader: { load: jest.fn() } as unknown as SparkSdkLoader,
+      sparkEnabled: () => true,
+      connectStorage: (url) => {
+        opened.push(url);
+        return { query: jest.fn(async () => []), close };
+      },
+    })(storage);
+    expect(opened).toEqual(['postgres://spark@db/spark']);
+    expect(close).not.toHaveBeenCalled();
+    await module.stop?.();
+    expect(close).toHaveBeenCalledTimes(1);
+    // By default the connection is a pool of the sync service's own kind; it connects only with its first query.
+    const byDefault = await sparkModule({
+      loader: { load: jest.fn() } as unknown as SparkSdkLoader,
+      sparkEnabled: () => true,
+    })(storage);
+    await expect(byDefault.stop?.()).resolves.toBeUndefined();
+  });
+
+  it('opens no storage connection while the SDK keeps its state in a directory', async () => {
+    const connectStorage = jest.fn();
+    const module = await sparkModule({
+      loader: { load: jest.fn() } as unknown as SparkSdkLoader,
+      sparkEnabled: () => true,
+      connectStorage,
+    })(context());
+    await module.stop?.();
+    expect(connectStorage).not.toHaveBeenCalled();
+  });
+
   it('wakes the jobs and the waiting signer calls on the notifications of wallet-api', async () => {
     const listen = new FakeListenClient();
     const urls: string[] = [];

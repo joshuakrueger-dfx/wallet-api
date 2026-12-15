@@ -21,10 +21,22 @@ import {
   proxySigners,
   signLeafCount,
 } from './sign-bridge';
+import {
+  LeafContext,
+  LeafStore,
+  SIGN_CONTEXT_REFUSAL,
+  SignContext,
+  SignPurpose,
+  leafContext,
+  minimalSwapLeaves,
+  signLeaf,
+  swapRefusal,
+  transferLeafIds,
+} from './sign-context';
 import { decodeSparkValue, encodeSparkValue } from './spark-codec';
 import type { SparkSyncConfig } from './spark-config';
 import { buildSparkSdk } from './spark-sdk-build';
-import { LiveSession, ReceiveRequest, SendRequest, SparkSyncStore, StoredPayment } from './spark-store';
+import { ConfirmedSwap, LiveSession, ReceiveRequest, SendRequest, SparkSyncStore, StoredPayment } from './spark-store';
 
 type EnabledConfig = Extract<SparkSyncConfig, { enabled: true }>;
 
@@ -75,11 +87,11 @@ export class LeafLimitError extends Error {
 }
 
 /**
- * A short, stable code for an error of the SDK or the signer bridge. The SDK's message text is matched, never stored:
- * it may carry addresses or invoice data.
+ * The refusals of a signer call that name the end of the work they stop, each an error code of its own: the size
+ * refusals, and `sign-context` (the sync service has no leaf data to hand over with the request, so no sign request
+ * was written; `SIGN_CONTEXT_REFUSAL`).
  */
-/** How many leaf swaps one prepare may run before it gives up; one is the rule. */
-export const MAX_PREPARE_SWAPS = 3;
+export const NAMED_REFUSALS: ReadonlySet<string> = new Set([...SIZE_REFUSALS, SIGN_CONTEXT_REFUSAL]);
 
 /** A prepare ended with a package the sync service does not hand to a device (`unsupported-package`). */
 export class UnsupportedPackageError extends Error {
@@ -88,6 +100,26 @@ export class UnsupportedPackageError extends Error {
   }
 }
 
+/**
+ * The error codes of a send that ends before a device is asked to sign, besides `leaf-limit`, `unsupported-package`
+ * and `sign-context`:
+ * - `package-value`: the leaves of the package are not worth exactly amount plus fee, which is the only package a
+ *   device signs;
+ * - `swap-cap`, `swap-not-minimal`: the leaf swap the send needs is one the device refuses (`swapRefusal`);
+ * - `swap-changed`: when the confirmed swap was to be carried out, the send no longer was what the user confirmed
+ *   (another amount, fee, or value to swap);
+ * - `swap-incomplete`: after its one swap the wallet's leaves still do not add up to the amount.
+ */
+export class SendEndError extends Error {
+  constructor(readonly code: string) {
+    super(`send ended: ${code}`);
+  }
+}
+
+/**
+ * A short, stable code for an error of the SDK or the signer bridge. The SDK's message text is matched, never stored:
+ * it may carry addresses or invoice data.
+ */
 export function sparkErrorCode(error: unknown): string {
   if (error instanceof UnsupportedPackageError) {
     return 'unsupported-package';
@@ -95,8 +127,11 @@ export function sparkErrorCode(error: unknown): string {
   if (error instanceof LeafLimitError) {
     return LEAF_LIMIT_REFUSAL;
   }
+  if (error instanceof SendEndError) {
+    return error.code;
+  }
   if (error instanceof SignRefusedError) {
-    return SIZE_REFUSALS.has(error.code) ? error.code : 'signer-refused';
+    return NAMED_REFUSALS.has(error.code) ? error.code : 'signer-refused';
   }
   if (error instanceof SignTimeoutError) {
     return 'signer-timeout';
@@ -195,7 +230,7 @@ type Wallet = {
   signers?: { spark: SdkSignerObject };
   job: SignJob;
   /**
-   * The size refusal (`SIZE_REFUSALS`) of a signer call during the work that runs now, or null: the SDK passes a
+   * The named refusal (`NAMED_REFUSALS`) of a signer call during the work that runs now, or null: the SDK passes a
    * signer's error on as text of its own, so the work reads the code here. Cleared when a piece of work starts.
    */
   refusal: string | null;
@@ -218,6 +253,17 @@ type Wallet = {
   preparing: number;
 };
 
+/**
+ * Answers the nodes (`TreeNode`, in the stored form `signLeaf` reads) of the leaves a `prepareClaim` request brings
+ * to the wallet `identityPublicKey`, by leaf id. They are the leaves of a pending transfer, which the wallet does not
+ * hold yet, so they are not in the SDK's leaf store; SDK 0.28.3 hands them to nobody (docs/spark-spike.md, 6.3).
+ */
+export type ClaimLeafSource = (
+  identityPublicKey: string,
+  request: unknown,
+  leafIds: readonly string[],
+) => Promise<Map<string, unknown>>;
+
 export type SparkWalletsDependencies = {
   config: EnabledConfig;
   loader: SparkSdkLoader;
@@ -225,8 +271,37 @@ export type SparkWalletsDependencies = {
   store: SparkSyncStore;
   chain: SdkChainService;
   log: SyncLogger;
+  /**
+   * The SDK's store of the wallets' own leaves, for the sign context of sends and leaf swaps. Without it (the SDK
+   * keeps its state in a directory) no context can be handed over, and a send ends `sign-context`.
+   */
+  leaves?: LeafStore;
+  /** The leaves of pending transfers, for the sign context of claims. Without it a claim ends `sign-context`. */
+  claimLeaves?: ClaimLeafSource;
   now?: () => number;
 };
+
+/** The amount and the fee of a package, when it names both as numbers. */
+function packageAmounts(unsigned: SdkUnsignedPackage): { amountSat: number; feeSat: number } {
+  const { amountSat, feeSat } = unsigned;
+  if (typeof amountSat !== 'number' || typeof feeSat !== 'number') {
+    throw new UnsupportedPackageError();
+  }
+  return { amountSat, feeSat };
+}
+
+const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+
+/** The SDK's prepare of a send: its destination, and its amount when the request names one. */
+function prepareSendPayment(sdk: SdkInstance, request: SendRequest): Promise<unknown> {
+  return sdk.prepareSendPayment({
+    paymentRequest: { type: 'input', input: request.destination },
+    ...(request.amountSats !== null ? { amount: BigInt(request.amountSats) } : {}),
+  });
+}
+
+/** The leaf swap of a send: the SDK's `swap` package over the leaves to give away, and what the user confirms. */
+type SwapPlan = { unsigned: SdkUnsignedPackage; amountSat: number; feeSat: number; swapSats: number };
 
 /**
  * One SDK instance per wallet whose device holds a live session (server mode: no background work; the jobs below start
@@ -453,10 +528,11 @@ export class SparkWallets {
         identityPublicKey,
         () => wallet.job,
         ({ code }) => {
-          if (SIZE_REFUSALS.has(code)) {
+          if (NAMED_REFUSALS.has(code)) {
             wallet.refusal = code;
           }
         },
+        (purpose, leafIds, request) => this.requestContext(identityPublicKey, purpose, leafIds, request),
       );
       sdk = await buildSparkSdk(module, {
         network: SPARK_NETWORK,
@@ -497,6 +573,8 @@ export class SparkWallets {
       await sdk.updateUserSettings({ sparkPrivateModeEnabled: true });
       // A publish the sync service did not finish before it stopped is settled from the payments, never repeated.
       await this.deps.store.interruptedPublishes(accountId);
+      // A leaf swap the sync service did not finish before it stopped is not carried out a second time.
+      await this.deps.store.interruptedSwaps(accountId);
       wallet.sdk = sdk;
       this.failures.delete(accountId);
       if (wallet.state === 'opening') {
@@ -720,20 +798,24 @@ export class SparkWallets {
     }
     for (const request of await this.deps.store.openSends(accounts)) {
       const wallet = wallets.get(request.accountId) as Wallet;
-      const prepare = request.status === 'requested';
       this.enqueue(
         wallet,
         `send:${request.id}:${request.status}`,
         { job: 'send', jobRef: request.id },
         this.idleMs,
-        (sdk) =>
-          prepare
-            ? this.prepare(wallet, request, sdk)
-            : // Dropped only once the publish attempt has run to its end; one that threw before (a database error
-              // while claiming) keeps the package held, so the next run tries again while the package is pending.
-              this.publish(request, sdk).then(() => {
-                wallet.packages.delete(request.id);
-              }),
+        (sdk) => {
+          if (request.status === 'requested') {
+            return this.prepare(wallet, request, sdk);
+          }
+          if (request.status === 'confirmed') {
+            return this.swap(wallet, request, sdk);
+          }
+          // Dropped only once the publish attempt has run to its end; one that threw before (a database error
+          // while claiming) keeps the package held, so the next run tries again while the package is pending.
+          return this.publish(request, sdk).then(() => {
+            wallet.packages.delete(request.id);
+          });
+        },
       );
     }
   }
@@ -770,34 +852,38 @@ export class SparkWallets {
     }
     wallet.preparing++;
     try {
-      const prepareResponse = await sdk.prepareSendPayment({
-        paymentRequest: { type: 'input', input: request.destination },
-        ...(request.amountSats !== null ? { amount: BigInt(request.amountSats) } : {}),
-      });
-      const unsigned = await this.transferPackage(wallet, sdk, prepareResponse);
-      // The leaf cap of a package: the device would answer its `prepareTransfer` with a signature too large to store.
-      // Checked before the package is stored, so no device is asked to sign it.
-      if (signLeafCount(unsigned.prepareTransfer) > MAX_SIGN_LEAVES) {
-        throw new LeafLimitError();
-      }
+      const prepareResponse = await prepareSendPayment(sdk, request);
+      const unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
+      // When the wallet's leaves do not add up to the amount, SDK 0.28.3 answers with a `swap` package first: a
+      // transfer of leaves to the service provider, which sends leaves of the same value in the needed denominations
+      // back. Nothing is swapped here: the send is stored with the amount, the fee and the value to swap, the user
+      // confirms all three, and only then the swap is carried out (`swap`).
+      const plan = unsigned.type === 'swap' ? await this.swapPlan(wallet, unsigned) : undefined;
+      const ready = plan ? undefined : await this.packageContext(wallet, unsigned);
       if (wallet.state !== 'open') {
         return;
       }
       const expiresAt = this.now() + this.deps.config.packageLifetimeMs;
-      await this.deps.store.prepareSend(request.id, {
-        package: encodeSparkValue(unsigned),
-        amountSat: unsigned.amountSat ?? null,
-        feeSat: unsigned.feeSat ?? null,
-        target: encodeSparkValue(unsigned.target),
-        paymentId: transferId(unsigned),
-        expiresAt: new Date(expiresAt),
-      });
-      // Only a stored package holds the wallet after its prepare (`leaseEnds`); a failed prepare holds it no longer
-      // than other work.
+      if (ready) {
+        await this.deps.store.prepareSend(request.id, {
+          package: encodeSparkValue(unsigned),
+          signContext: ready.signContext,
+          amountSat: ready.amountSat,
+          feeSat: ready.feeSat,
+          target: encodeSparkValue(unsigned.target),
+          paymentId: transferId(unsigned),
+          expiresAt: new Date(expiresAt),
+        });
+      } else {
+        const { amountSat, feeSat, swapSats } = plan as SwapPlan;
+        await this.deps.store.prepareSwap(request.id, { amountSat, feeSat, swapSats, expiresAt: new Date(expiresAt) });
+      }
+      // Only a stored package, or a stored send that waits for the confirmation of its swap, holds the wallet after
+      // its prepare (`leaseEnds`); a failed prepare holds it no longer than other work.
       wallet.packages.set(request.id, expiresAt);
     } catch (error) {
-      // A size refusal of a signer call of this prepare (the leaf swap of a send) names the end of the send, whatever
-      // the SDK made of the signer's error.
+      // A named refusal of a signer call of this prepare names the end of the send, whatever the SDK made of the
+      // signer's error.
       await this.deps.store.failSend(request.id, wallet.refusal ?? sparkErrorCode(error));
     } finally {
       wallet.preparing--;
@@ -805,38 +891,155 @@ export class SparkWallets {
   }
 
   /**
-   * The package of a send that the device checks and signs: the SDK's `transfer` package. When the wallet's leaves do
-   * not add up to the amount, SDK 0.28.3 answers with a `swap` package first: a transfer of leaves to the SSP, which
-   * sends leaves of the same value in the needed denominations back; nothing leaves the wallet. The sync service
-   * carries that swap out itself, here, before the user is asked: the device signs it as a sign request of this send
-   * (`prepareTransfer`, which a device signs without a confirmation only when the receiver is the SSP it has pinned,
-   * `@dfx.swiss/wallet`), the SDK publishes it and claims the leaves that come back, and the package is built again.
-   * Anything else than a `transfer` package in the end (a token package, or still a swap after `MAX_PREPARE_SWAPS`)
-   * fails the send as `unsupported-package`; it is never stored for a device.
+   * The sign context of leaves the wallet holds, with their values, read from the SDK's leaf store; undefined when
+   * there is no store or a leaf has no readable node in it.
    */
-  private async transferPackage(
-    wallet: Wallet,
-    sdk: SdkInstance,
-    prepareResponse: unknown,
-  ): Promise<SdkUnsignedPackage> {
-    let unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
-    for (let swaps = 0; unsigned.type === 'swap' && swaps < MAX_PREPARE_SWAPS; swaps++) {
-      const sign = (wallet.signers as { spark: SdkSignerObject }).spark.prepareTransfer as (
-        request: unknown,
-      ) => Promise<unknown>;
-      const signed = await sign(unsigned.prepareTransfer);
-      const outcome = await sdk.publishSignedTransferPackage({
-        signedPackage: { unsigned, signature: { type: 'transfer', signed } },
-      });
-      if (outcome.type !== 'swapCompleted') {
-        throw new UnsupportedPackageError();
-      }
-      unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
+  private async ownContext(
+    identityPublicKey: string,
+    purpose: SignPurpose,
+    leafIds: readonly string[],
+  ): Promise<LeafContext | undefined> {
+    const nodes = await this.deps.leaves?.nodes(identityPublicKey, leafIds);
+    return nodes && leafContext(purpose, leafIds, nodes);
+  }
+
+  /**
+   * The sign context of a signer call the proxy forwards: for a leaf swap from the wallet's own leaves, for a claim
+   * from the leaves of the pending transfer (`claimLeaves`).
+   */
+  private async requestContext(
+    identityPublicKey: string,
+    purpose: 'swap' | 'claim',
+    leafIds: readonly string[],
+    request: unknown,
+  ): Promise<SignContext | undefined> {
+    if (purpose === 'swap') {
+      return (await this.ownContext(identityPublicKey, purpose, leafIds))?.context;
     }
+    const nodes = await this.deps.claimLeaves?.(identityPublicKey, request, leafIds);
+    return nodes && leafContext(purpose, leafIds, nodes)?.context;
+  }
+
+  /**
+   * The sign context (purpose `send`) of the package the device checks and signs. Only the SDK's `transfer` package
+   * is handed to a device (`unsupported-package` otherwise), over at most `MAX_SIGN_LEAVES` leaves (`leaf-limit`: the
+   * device would answer with a signature too large to store), with the data of exactly its leaves (`sign-context`
+   * otherwise), which are worth exactly amount plus fee (`package-value` otherwise: the device signs no other).
+   */
+  private async packageContext(
+    wallet: Wallet,
+    unsigned: SdkUnsignedPackage,
+  ): Promise<{ signContext: SignContext; amountSat: number; feeSat: number }> {
     if (unsigned.type !== 'transfer') {
       throw new UnsupportedPackageError();
     }
-    return unsigned;
+    const { amountSat, feeSat } = packageAmounts(unsigned);
+    if (signLeafCount(unsigned.prepareTransfer) > MAX_SIGN_LEAVES) {
+      throw new LeafLimitError();
+    }
+    const leafIds = transferLeafIds(unsigned.prepareTransfer);
+    const leaves = leafIds && (await this.ownContext(wallet.identityPublicKey, 'send', leafIds));
+    if (!leaves) {
+      throw new SendEndError(SIGN_CONTEXT_REFUSAL);
+    }
+    if (sum(leaves.values) !== amountSat + feeSat) {
+      throw new SendEndError('package-value');
+    }
+    return { signContext: leaves.context, amountSat, feeSat };
+  }
+
+  /**
+   * The leaf swap a send needs, from the SDK's `swap` package: the package to sign and publish, the amount and the
+   * fee of the send, and the value the swap gives away. The SDK names the leaves in the order of its store until they
+   * reach amount plus fee; leaves that total does not need are taken out of the package (`minimalSwapLeaves`), since
+   * the device answers no swap that gives away more than the payment needs. The SDK publishes a swap package by the
+   * leaves it names. Throws the end of the send when the swap cannot be asked for: no data of its leaves
+   * (`sign-context`), more than `MAX_SIGN_LEAVES` (`leaf-limit`), or a swap the device refuses (`swap-cap`).
+   */
+  private async swapPlan(wallet: Wallet, unsigned: SdkUnsignedPackage): Promise<SwapPlan> {
+    const { amountSat, feeSat } = packageAmounts(unsigned);
+    const transfer = unsigned.prepareTransfer as { leaves: unknown[] };
+    const leafIds = transferLeafIds(transfer);
+    const nodes = leafIds && (await this.deps.leaves?.nodes(wallet.identityPublicKey, leafIds));
+    const values = nodes && leafIds.map((id) => signLeaf(id, nodes.get(id))?.value);
+    if (!values || values.length === 0 || values.includes(undefined)) {
+      throw new SendEndError(SIGN_CONTEXT_REFUSAL);
+    }
+    const keep = minimalSwapLeaves(values as number[], amountSat + feeSat);
+    if (keep.length > MAX_SIGN_LEAVES) {
+      throw new LeafLimitError();
+    }
+    const kept = keep.map((index) => values[index] as number);
+    const refusal = swapRefusal(kept, amountSat + feeSat);
+    if (refusal) {
+      throw new SendEndError(refusal);
+    }
+    return {
+      unsigned: { ...unsigned, prepareTransfer: { ...transfer, leaves: keep.map((index) => transfer.leaves[index]) } },
+      amountSat,
+      feeSat,
+      swapSats: sum(kept),
+    };
+  }
+
+  /**
+   * Carries out the leaf swap of a send the user confirmed, once, and stores the package the device then signs. The
+   * confirmation is taken first (`claimSwap`): whatever happens after that, this send is never swapped again. The
+   * swap is built anew from the wallet's leaves as they are now and must be what the user confirmed: the same
+   * amount, fee and value to swap (`swap-changed` otherwise; nothing is signed). The device signs the swap as a sign
+   * request of this send (`prepareTransfer`, with its sign context), the SDK publishes it and claims the leaves that
+   * come back, and the package is built again: it must be the `transfer` package now, with the confirmed amount and
+   * fee (`swap-incomplete`, `swap-changed`). Any failure ends the send `failed` with its code; a size or context
+   * refusal of a signer call names the end, whatever the SDK made of the signer's error.
+   */
+  private async swap(wallet: Wallet, request: SendRequest, sdk: SdkInstance): Promise<void> {
+    const confirmed = await this.deps.store.claimSwap(request.id);
+    if (!confirmed) {
+      return;
+    }
+    wallet.preparing++;
+    try {
+      const prepareResponse = await prepareSendPayment(sdk, request);
+      let unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
+      if (unsigned.type === 'swap') {
+        const plan = await this.swapPlan(wallet, unsigned);
+        const same: (keyof ConfirmedSwap)[] = ['amountSat', 'feeSat', 'swapSats'];
+        if (same.some((key) => plan[key] !== confirmed[key])) {
+          throw new SendEndError('swap-changed');
+        }
+        const sign = (wallet.signers as { spark: SdkSignerObject }).spark.prepareTransfer as (
+          request: unknown,
+        ) => Promise<unknown>;
+        const signed = await sign(plan.unsigned.prepareTransfer);
+        const outcome = await sdk.publishSignedTransferPackage({
+          signedPackage: { unsigned: plan.unsigned, signature: { type: 'transfer', signed } },
+        });
+        if (outcome.type !== 'swapCompleted') {
+          throw new UnsupportedPackageError();
+        }
+        unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
+        if (unsigned.type === 'swap') {
+          throw new SendEndError('swap-incomplete');
+        }
+      }
+      const ready = await this.packageContext(wallet, unsigned);
+      if (ready.amountSat !== confirmed.amountSat || ready.feeSat !== confirmed.feeSat) {
+        throw new SendEndError('swap-changed');
+      }
+      const expiresAt = this.now() + this.deps.config.packageLifetimeMs;
+      await this.deps.store.storeSwappedPackage(request.id, {
+        package: encodeSparkValue(unsigned),
+        signContext: ready.signContext,
+        target: encodeSparkValue(unsigned.target),
+        paymentId: transferId(unsigned),
+        expiresAt: new Date(expiresAt),
+      });
+      wallet.packages.set(request.id, expiresAt);
+    } catch (error) {
+      await this.deps.store.failSend(request.id, wallet.refusal ?? sparkErrorCode(error));
+    } finally {
+      wallet.preparing--;
+    }
   }
 
   /**

@@ -32,10 +32,20 @@ export type SendRequest = {
   accountId: string;
   destination: string;
   amountSats: number | null;
-  status: 'requested' | 'signed';
+  /**
+   * What the sync service does next: `requested`, prepare; `confirmed`, carry out the leaf swap the user confirmed (a
+   * prepared send without a package whose confirmation is not taken yet); `signed`, publish.
+   */
+  status: 'requested' | 'confirmed' | 'signed';
   package: unknown;
   signature: unknown;
 };
+
+/**
+ * What the user confirmed of a send that waits for its leaf swap: the amount and the fee of the prepared send, and
+ * the value the swap gives away.
+ */
+export type ConfirmedSwap = { amountSat: number; feeSat: number; swapSats: number };
 
 const sats = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
 
@@ -169,15 +179,20 @@ export class SparkSyncStore {
    * Sends of the given (open) wallets to prepare (`requested`) and to publish (`signed`, unexpired), a fair share per
    * account (`fairWindow`). A send the device renewed is `requested` again, without a package and without a signature
    * (the database allows a renewal only before a signature, migration 1799170000000-SparkSendRenew): it is prepared
-   * anew like a new one, and published only after the device signed the new package.
+   * anew like a new one, and published only after the device signed the new package. A prepared send that waits for
+   * its leaf swap (no package) is among them, as `confirmed`, only once the user confirmed it and while that
+   * confirmation is not taken for its swap (`claimSwap`).
    */
   async openSends(accountIds: string[]): Promise<SendRequest[]> {
     const rows = await this.db.query<any>(
       fairWindow(
-        `SELECT "id", "wallet_account_id", "destination", "amount_sats", "status", "package", "signature", "created_at"
+        `SELECT "id", "wallet_account_id", "destination", "amount_sats", "package", "signature", "created_at",
+           CASE WHEN "status" = 'prepared' THEN 'confirmed' ELSE "status" END AS "status"
          FROM "spark_send_request"
          WHERE "wallet_account_id" = ANY($1::uuid[])
-           AND ("status" = 'requested' OR ("status" = 'signed' AND "expires_at" > now()))`,
+           AND ("status" = 'requested' OR ("status" = 'signed' AND "expires_at" > now())
+             OR ("status" = 'prepared' AND "package" IS NULL AND "confirmed_at" IS NOT NULL
+               AND "swap_started_at" IS NULL AND "expires_at" > now()))`,
       ),
       [accountIds],
     );
@@ -193,13 +208,14 @@ export class SparkSyncStore {
   }
 
   /**
-   * Stores the unsigned package. `paymentId` is the package's transfer id, under which the SDK lists the payment once
-   * it is sent; it settles a publish whose outcome is not known (`settleSends`).
+   * Stores the unsigned package with its sign context. `paymentId` is the package's transfer id, under which the SDK
+   * lists the payment once it is sent; it settles a publish whose outcome is not known (`settleSends`).
    */
   async prepareSend(
     id: string,
     prepared: {
       package: unknown;
+      signContext: unknown;
       amountSat: number | null;
       feeSat: number | null;
       target: unknown;
@@ -209,7 +225,8 @@ export class SparkSyncStore {
   ): Promise<void> {
     await this.db.query(
       `UPDATE "spark_send_request" SET "status" = 'prepared', "package" = $2, "amount_sat" = $3, "fee_sat" = $4,
-         "target" = $5, "payment_id" = $6, "prepared_at" = now(), "expires_at" = $7, "updated_at" = now()
+         "target" = $5, "payment_id" = $6, "prepared_at" = now(), "expires_at" = $7, "sign_context" = $8,
+         "updated_at" = now()
        WHERE "id" = $1 AND "status" = 'requested'`,
       [
         id,
@@ -219,7 +236,82 @@ export class SparkSyncStore {
         JSON.stringify(prepared.target ?? null),
         prepared.paymentId,
         prepared.expiresAt,
+        JSON.stringify(prepared.signContext),
       ],
+    );
+  }
+
+  /**
+   * Stores a prepared send that has no package yet, because the wallet's leaves have to be swapped with the service
+   * provider first: the amount and the fee the user confirms, and the value the swap gives away (`swapSats`). Nothing
+   * is swapped before the device stored the user's confirmation (`claimSwap`).
+   */
+  async prepareSwap(
+    id: string,
+    prepared: { amountSat: number; feeSat: number; swapSats: number; expiresAt: Date },
+  ): Promise<void> {
+    await this.db.query(
+      `UPDATE "spark_send_request" SET "status" = 'prepared', "amount_sat" = $2, "fee_sat" = $3, "swap_sats" = $4,
+         "prepared_at" = now(), "expires_at" = $5, "updated_at" = now()
+       WHERE "id" = $1 AND "status" = 'requested'`,
+      [id, prepared.amountSat, prepared.feeSat, prepared.swapSats, prepared.expiresAt],
+    );
+  }
+
+  /**
+   * Takes the user's confirmation of a prepared send for its one leaf swap, and answers what was confirmed; undefined
+   * when there is none to take (not confirmed, taken before, expired, or the send has its package). A confirmation
+   * that was taken is never taken again, whatever happens next: one confirmation, one swap.
+   */
+  async claimSwap(id: string): Promise<ConfirmedSwap | undefined> {
+    const [row] = await this.db.query<{ amount_sat: unknown; fee_sat: unknown; swap_sats: unknown }>(
+      `UPDATE "spark_send_request" SET "swap_started_at" = now(), "updated_at" = now()
+       WHERE "id" = $1 AND "status" = 'prepared' AND "package" IS NULL AND "confirmed_at" IS NOT NULL
+         AND "swap_started_at" IS NULL AND "expires_at" > now()
+       RETURNING "amount_sat", "fee_sat", "swap_sats"`,
+      [id],
+    );
+    return row
+      ? { amountSat: Number(row.amount_sat), feeSat: Number(row.fee_sat), swapSats: Number(row.swap_sats) }
+      : undefined;
+  }
+
+  /**
+   * Stores the package of a send whose leaf swap was carried out, with its sign context: the one the device signs. It
+   * gets a lifetime of its own (`expiresAt`). Nothing is stored for a send that is no longer prepared (it expired or
+   * was refused during the swap).
+   */
+  async storeSwappedPackage(
+    id: string,
+    prepared: { package: unknown; signContext: unknown; target: unknown; paymentId: string | null; expiresAt: Date },
+  ): Promise<void> {
+    await this.db.query(
+      `UPDATE "spark_send_request" SET "package" = $2, "sign_context" = $3, "target" = $4, "payment_id" = $5,
+         "prepared_at" = now(), "expires_at" = $6, "updated_at" = now()
+       WHERE "id" = $1 AND "status" = 'prepared' AND "package" IS NULL AND "swap_started_at" IS NOT NULL`,
+      [
+        id,
+        JSON.stringify(prepared.package),
+        JSON.stringify(prepared.signContext),
+        JSON.stringify(prepared.target ?? null),
+        prepared.paymentId,
+        prepared.expiresAt,
+      ],
+    );
+  }
+
+  /**
+   * A leaf swap of the account that was taken but never ended with a package (the sync service stopped during it):
+   * the send fails (`swap-interrupted`), it is not swapped a second time. Whatever the swap moved is the wallet's:
+   * leaves that went to the service provider come back as a transfer the next sync claims. Runs when the wallet
+   * opens, before any work of the account.
+   */
+  async interruptedSwaps(accountId: string): Promise<void> {
+    await this.db.query(
+      `UPDATE "spark_send_request" SET "status" = 'failed', "error_code" = 'swap-interrupted', "updated_at" = now()
+       WHERE "wallet_account_id" = $1 AND "status" = 'prepared' AND "package" IS NULL
+         AND "swap_started_at" IS NOT NULL`,
+      [accountId],
     );
   }
 

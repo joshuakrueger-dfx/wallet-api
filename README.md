@@ -337,7 +337,8 @@ backed by a mainnet network of the registry with the same name and family.
 
 The Breez SDK runs in the sync service; the device only signs ([docs/spark-spike.md](docs/spark-spike.md)). These
 routes connect the two through the database of wallet-api only: they read and write the Spark tables of migrations
-`1798200000000-SparkWallet`, `1798360000000-SparkIdentityProof`, and `1799170000000-SparkSendRenew`, read the current
+`1798200000000-SparkWallet`, `1798360000000-SparkIdentityProof`, `1799170000000-SparkSendRenew`, and
+`1799180000000-SparkSendSignContext`, read the current
 price the sync service keeps (`price_quote`, for a send amount in fiat), and reach nothing else.
 
 A Spark identity is bound to an account only when the device proves that it holds the identity key: storing the Spark
@@ -360,24 +361,25 @@ new package. The details of the send routes are in "Spark sends" below.
 **Guard order:** the spark family first (403 `WalletFamilyDisabled` while it is off, before the token check and any
 lookup), then the session (401 without a valid session), then body and parameter validation (400), then the route.
 
-| Route                                             | Does                                                                                                                       |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/wallet/spark/identity-challenge`        | a challenge for `identityPublicKey` and `purpose` (`address` or `session`), valid 120 s, single use                        |
-| `PUT /v1/wallet/spark/session`                    | starts the device session for the identity of the account's Spark address, with `challenge`, `signature`                   |
-| `DELETE /v1/wallet/spark/session`                 | ends the session (204)                                                                                                     |
-| `GET /v1/wallet/spark/state`                      | session (live or not), wallet status, balance, sync time                                                                   |
-| `GET /v1/wallet/spark/sign-requests`              | the pending sign requests; `waitSeconds` 0–25 waits on the database; every call marks the session seen                     |
-| `POST /v1/wallet/spark/sign-requests/:id/answer`  | stores the device's answer (204)                                                                                           |
-| `POST /v1/wallet/spark/sign-requests/:id/refusal` | stores the device's refusal, a short code only (204)                                                                       |
-| `GET /v1/wallet/spark/payments`                   | the payment history, `offset` 0–10000, `limit` 1–100                                                                       |
-| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                                             |
-| `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                                         |
-| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice), amount in sats or fiat, with a request id                   |
-| `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs                                                     |
-| `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package                                                             |
-| `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only: `refused`, or `failed` for the code `answer-too-large` |
-| `POST /v1/wallet/spark/send/:id/renew`            | sends a prepared send the device has not signed back to be prepared again                                                  |
-| `GET /v1/wallet/spark/sends`                      | the sends that are not final, and those that became final in the last 24 hours                                             |
+| Route                                             | Does                                                                                                                            |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/wallet/spark/identity-challenge`        | a challenge for `identityPublicKey` and `purpose` (`address` or `session`), valid 120 s, single use                             |
+| `PUT /v1/wallet/spark/session`                    | starts the device session for the identity of the account's Spark address, with `challenge`, `signature`                        |
+| `DELETE /v1/wallet/spark/session`                 | ends the session (204)                                                                                                          |
+| `GET /v1/wallet/spark/state`                      | session (live or not), wallet status, balance, sync time                                                                        |
+| `GET /v1/wallet/spark/sign-requests`              | the pending sign requests; `waitSeconds` 0–25 waits on the database; every call marks the session seen                          |
+| `POST /v1/wallet/spark/sign-requests/:id/answer`  | stores the device's answer (204)                                                                                                |
+| `POST /v1/wallet/spark/sign-requests/:id/refusal` | stores the device's refusal, a short code only (204)                                                                            |
+| `GET /v1/wallet/spark/payments`                   | the payment history, `offset` 0–10000, `limit` 1–100                                                                            |
+| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                                                  |
+| `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                                              |
+| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice), amount in sats or fiat, with a request id                        |
+| `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs with its sign context, or the leaf swap to confirm first |
+| `POST /v1/wallet/spark/send/:id/confirm`          | stores that the user confirmed a prepared send with the leaf swap it needs; only then the sync service swaps, once              |
+| `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package                                                                  |
+| `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only: `refused`, or `failed` for the code `answer-too-large`      |
+| `POST /v1/wallet/spark/send/:id/renew`            | sends a prepared send the device has not signed back to be prepared again                                                       |
+| `GET /v1/wallet/spark/sends`                      | the sends that are not final, and those that became final in the last 24 hours                                                  |
 
 Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, and validation errors:
 
@@ -470,8 +472,8 @@ free, but the user is not stuck. The client reads the send (`GET send/:sendId`) 
 longer holds the invoice: a new `POST` to the invoice stores a new send (201), and the expired one can still be renewed
 as long as no other send holds the invoice.
 
-**Answer.** `POST send`, `GET send/:id`, `POST send/:id/signature`, `POST send/:id/refusal`, and
-`POST send/:id/renew` answer the send (201 for the four `POST` routes, 200 for `GET`):
+**Answer.** `POST send`, `GET send/:id`, `POST send/:id/signature`, `POST send/:id/refusal`,
+`POST send/:id/renew`, and `POST send/:id/confirm` answer the send (201 for the five `POST` routes, 200 for `GET`):
 
 ```json
 {
@@ -485,6 +487,8 @@ as long as no other send holds the invoice.
   "clientRequestId": "0b9d0b1c-6c1f-4d6e-9d1e-0c5c7b6a5f01",
   "status": "prepared",
   "package": {},
+  "signContext": { "purpose": "send", "leaves": [] },
+  "swap": null,
   "amountSat": 14480,
   "feeSat": 3,
   "target": {},
@@ -501,32 +505,96 @@ as long as no other send holds the invoice.
 
 Every field is always present; one without a value is `null`.
 
-| Field              | Type            | Meaning                                                                                                                                                                                                                            |
-| ------------------ | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`               | string (UUID)   | the send                                                                                                                                                                                                                           |
-| `destination`      | string          | the destination as stored: the invoice in lower case, or the Spark address                                                                                                                                                         |
-| `kind`             | string          | `bolt11` or `sparkAddress`                                                                                                                                                                                                         |
-| `invoiceExpiresAt` | string or null  | for `bolt11`: when the invoice expires, ISO 8601; `null` for `sparkAddress`                                                                                                                                                        |
-| `amountSats`       | integer or null | the amount requested, in sats: the request's `amountSats`, or the conversion of `amountFiat`; `null` for an invoice sent without an amount                                                                                         |
-| `amountFiat`       | object or null  | `{ "amount": string, "currency": string }` as stored (`amount` always with two decimal places); `null` when the amount was not entered in fiat                                                                                     |
-| `rate`             | object or null  | the price `amountFiat` was converted with: `{ "currency": string, "price": number, "time": string }`, `price` the price of one bitcoin in `currency`, `time` the source time of that quote (ISO 8601); `null` without `amountFiat` |
-| `clientRequestId`  | string or null  | the request id, in lower case                                                                                                                                                                                                      |
-| `status`           | string          | `requested`, `prepared`, `signed`, `publishing`, `published`, `unknown`, `failed`, `refused`, or `expired`                                                                                                                         |
-| `package`          | any or null     | once prepared: the unsigned package the device checks and signs                                                                                                                                                                    |
-| `amountSat`        | integer or null | once prepared: the amount of the package, in sats                                                                                                                                                                                  |
-| `feeSat`           | integer or null | once prepared: the fee of the package, in sats                                                                                                                                                                                     |
-| `target`           | any or null     | once prepared: the target of the package                                                                                                                                                                                           |
-| `paymentId`        | string or null  | the id under which the payment is listed once it is sent                                                                                                                                                                           |
-| `errorCode`        | string or null  | a short code for a send that failed, was refused, or whose outcome is not known                                                                                                                                                    |
-| `createdAt`        | string          | ISO 8601                                                                                                                                                                                                                           |
-| `preparedAt`       | string or null  | when the current package was prepared                                                                                                                                                                                              |
-| `signedAt`         | string or null  | when the device signed                                                                                                                                                                                                             |
-| `publishedAt`      | string or null  | when the package was published                                                                                                                                                                                                     |
-| `expiresAt`        | string or null  | when the current package expires: it must be signed and published before                                                                                                                                                           |
-| `updatedAt`        | string          | ISO 8601                                                                                                                                                                                                                           |
+| Field              | Type            | Meaning                                                                                                                                                                                                                                                                                                                                     |
+| ------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`               | string (UUID)   | the send                                                                                                                                                                                                                                                                                                                                    |
+| `destination`      | string          | the destination as stored: the invoice in lower case, or the Spark address                                                                                                                                                                                                                                                                  |
+| `kind`             | string          | `bolt11` or `sparkAddress`                                                                                                                                                                                                                                                                                                                  |
+| `invoiceExpiresAt` | string or null  | for `bolt11`: when the invoice expires, ISO 8601; `null` for `sparkAddress`                                                                                                                                                                                                                                                                 |
+| `amountSats`       | integer or null | the amount requested, in sats: the request's `amountSats`, or the conversion of `amountFiat`; `null` for an invoice sent without an amount                                                                                                                                                                                                  |
+| `amountFiat`       | object or null  | `{ "amount": string, "currency": string }` as stored (`amount` always with two decimal places); `null` when the amount was not entered in fiat                                                                                                                                                                                              |
+| `rate`             | object or null  | the price `amountFiat` was converted with: `{ "currency": string, "price": number, "time": string }`, `price` the price of one bitcoin in `currency`, `time` the source time of that quote (ISO 8601); `null` without `amountFiat`                                                                                                          |
+| `clientRequestId`  | string or null  | the request id, in lower case                                                                                                                                                                                                                                                                                                               |
+| `status`           | string          | `requested`, `prepared`, `signed`, `publishing`, `published`, `unknown`, `failed`, `refused`, or `expired`                                                                                                                                                                                                                                  |
+| `package`          | any or null     | once prepared: the unsigned package the device checks and signs; `null` while a prepared send waits for its leaf swap (`swap`)                                                                                                                                                                                                              |
+| `signContext`      | object or null  | with `package`: the sign context of the leaves the package gives away, `{ "purpose": "send", "leaves": [...] }` ("The sign context" below). It is handed through as the sync service stored it; the device reads it strictly and signs no package without it                                                                                |
+| `swap`             | object or null  | set when the wallet's leaves have to be swapped with the service provider before the package can be built: `{ "sats": integer, "confirmedAt": string or null }`, the value of the leaves the swap gives away, and when the user confirmed the send with it ("Leaf swap after the confirmation" below); `null` for a send that needs no swap |
+| `amountSat`        | integer or null | once prepared: the amount of the package, in sats                                                                                                                                                                                                                                                                                           |
+| `feeSat`           | integer or null | once prepared: the fee of the package, in sats                                                                                                                                                                                                                                                                                              |
+| `target`           | any or null     | once prepared: the target of the package                                                                                                                                                                                                                                                                                                    |
+| `paymentId`        | string or null  | the id under which the payment is listed once it is sent                                                                                                                                                                                                                                                                                    |
+| `errorCode`        | string or null  | a short code for a send that failed, was refused, or whose outcome is not known                                                                                                                                                                                                                                                             |
+| `createdAt`        | string          | ISO 8601                                                                                                                                                                                                                                                                                                                                    |
+| `preparedAt`       | string or null  | when the current package was prepared                                                                                                                                                                                                                                                                                                       |
+| `signedAt`         | string or null  | when the device signed                                                                                                                                                                                                                                                                                                                      |
+| `publishedAt`      | string or null  | when the package was published                                                                                                                                                                                                                                                                                                              |
+| `expiresAt`        | string or null  | when the current package expires: it must be signed and published before                                                                                                                                                                                                                                                                    |
+| `updatedAt`        | string          | ISO 8601                                                                                                                                                                                                                                                                                                                                    |
 
 To show fiat next to the sats and the fee, the client multiplies with `rate.price` when the send has a `rate`, and
 with the price of `GET /v1/wallet/prices` otherwise.
+
+**The sign context.** The device signs a FROST share only for a refund transaction it built itself, so it needs the
+data of the leaves it signs for. The sync service hands it over, and the device checks all of it again
+([docs/spark-spike.md](docs/spark-spike.md), section 6.3): `signContext` of a send for the leaves of its package
+(purpose `send`), and `request.context` of a sign request, next to `request.args`, for the leaves of a
+`prepareTransfer` (purpose `swap`) and of a `prepareClaim` (purpose `claim`). The endpoints hand both through
+unchanged. Its form, all hex in lower case, with no other field:
+
+```json
+{
+  "purpose": "send",
+  "leaves": [
+    {
+      "leafId": "019c5a1e-3d2b-7a90-8f4e-6b1c2d3e4f50",
+      "nodeTx": "0300000001...",
+      "directTx": "0300000001...",
+      "refundSequence": 1073743824,
+      "verifyingKey": "02..."
+    }
+  ]
+}
+```
+
+| Field            | Type    | Meaning                                                                                |
+| ---------------- | ------- | -------------------------------------------------------------------------------------- |
+| `purpose`        | string  | `send`, `swap`, or `claim`                                                             |
+| `leaves`         | array   | 1 to 48 entries: exactly the leaves the package or the request names, each once        |
+| `leafId`         | string  | the id of the leaf                                                                     |
+| `nodeTx`         | string  | the leaf's node transaction, raw, as hex (at most 4096 bytes)                          |
+| `directTx`       | string  | the leaf's direct transaction, raw, as hex; the field is absent for a leaf without one |
+| `refundSequence` | integer | the sequence of input 0 of the leaf's refund transaction as it is before the request   |
+| `verifyingKey`   | string  | the leaf's verifying key, 33 bytes compressed, as hex                                  |
+
+**Leaf swap after the confirmation.** A wallet holds its sats in leaves of fixed values. When they do not add up to
+amount plus fee, they have to be swapped with the service provider first, and the device signs such a swap only
+inside a send the user confirmed. So the send is prepared without a package: `status` `prepared`, `package` `null`,
+`amountSat` and `feeSat` set, and `swap: { "sats": ..., "confirmedAt": null }`. The client shows amount, fee and the
+swap; after the user's yes the device calls
+
+`POST /v1/wallet/spark/send/:id/confirm` (no body; one that is sent is ignored). The route only writes the
+database. The sync service then carries out that one swap and stores the package with its `signContext`; the send
+stays `prepared`, now with `package` and `swap.confirmedAt`, and is signed with `POST send/:id/signature` as any
+other.
+
+| The send is                                                          | Answer                                                |
+| -------------------------------------------------------------------- | ----------------------------------------------------- |
+| `prepared` without a package, `swap` set, not confirmed, not run out | 201, the send with `swap.confirmedAt`                 |
+| confirmed already (with or without its package by now)               | 201, the send as it is; nothing changes               |
+| `prepared` with its package and `swap` `null`                        | 409 `SparkRequestClosed`: there is nothing to confirm |
+| not `prepared` (requested, signed, failed, refused, expired, ...)    | 409 `SparkRequestClosed`                              |
+| `prepared` for its swap, run out before the confirmation             | 410 `SparkRequestExpired`; `renew` it                 |
+| not a send of the account                                            | 404 `SparkRequestNotFound`                            |
+
+One confirmation, one swap: the confirmation is stored once, and the sync service takes it once. `POST
+send/:id/signature` for a send without a package answers 409 `SparkRequestClosed`. A renewal clears `signContext`
+and `swap` with the package, so a renewed send that still needs a swap is confirmed again. A send that cannot be
+prepared or swapped ends `failed` with one of these `errorCode` values, besides the ones above: `sign-context` (the
+sync service has no leaf data to hand over), `package-value` (the leaves of the package are not worth exactly amount
+plus fee), `swap-cap` (the swap would give away more than 1,000,000 sats), `swap-changed` (when the swap was to run,
+the send was no longer what the user confirmed), `swap-incomplete` (the leaves still do not add up after the swap),
+and `swap-interrupted` (the sync service stopped during the swap). The states, what a repeated request does at each
+point, and what remains to be trusted are in [docs/spark-spike.md](docs/spark-spike.md), sections 6.4 and 6.5.
 
 `POST /v1/wallet/spark/send/:id/renew` takes no body (one that is sent is ignored). It is for a prepared send the
 device has not signed: the package ran out before the user confirmed, or the user wants a current one.
@@ -552,7 +620,9 @@ again until the sync service has prepared a new package, and the time the sync s
 with a signature is therefore never prepared again, and nothing is published twice: the sync service publishes only a
 `signed` send, once (docs/sync-service.md, "Publishing once"). The endpoints need no new right for it: they may still
 write only `status`, `signature`, `signed_at`, `error_code`, and `updated_at` of a send, and may newly insert
-`client_request_id` and the four fiat columns.
+`client_request_id` and the four fiat columns. Migration `1799180000000-SparkSendSignContext` adds `sign_context`,
+`swap_sats`, `confirmed_at`, and `swap_started_at`: the endpoints may update `confirmed_at` and none of the others,
+the sync service the other three and never `confirmed_at`, so the sync service cannot confirm a swap for the user.
 
 `GET /v1/wallet/spark/sends` lists the sends of the account, from the database only, so the device needs no storage
 of its own for an unfinished payment (owner decision of 2026-12-11: that logic belongs in this service). After a

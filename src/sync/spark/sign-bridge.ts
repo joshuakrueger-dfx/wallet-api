@@ -5,6 +5,7 @@ import { SPARK_ANSWER_TOO_LARGE_CODE } from '../../spark/spark.store';
 import type { Queryable } from '../database';
 import { claimSigningPayload } from './claim-payload';
 import { loginChallengeRefusal } from './login-challenge';
+import { SIGN_CONTEXT_REFUSAL, SignContext, claimLeafIds, transferLeafIds } from './sign-context';
 import { decodeSparkValue, encodeSparkValue } from './spark-codec';
 import type { SdkSignerObject } from './sdk-port';
 
@@ -164,13 +165,17 @@ export class SignBridge {
     this.wake();
   }
 
-  /** Puts one signer call into the database as `job` and waits for the device's answer. */
+  /**
+   * Puts one signer call into the database as `job` and waits for the device's answer. `context` is the sign context
+   * of the leaves the call names (`sign-context.ts`); it travels next to the arguments, as `request.context`.
+   */
   async call(
     accountId: string,
     job: SignJob,
     signer: 'spark' | 'breez',
     method: string,
     args: unknown[],
+    context?: SignContext,
   ): Promise<unknown> {
     if (this.stopped) {
       throw new SignStoppedError();
@@ -182,7 +187,7 @@ export class SignBridge {
       job,
       signer,
       method,
-      { args: encodeSparkValue(args) },
+      { args: encodeSparkValue(args), ...(context ? { context } : {}) },
       new Date(deadline),
     );
     for (;;) {
@@ -243,6 +248,17 @@ export function signLeafCount(request: unknown): number {
 
 /** A refusal of a Spark signer call, by the proxy itself or by the device: the method and the refusal code. */
 export type SignRefusal = { method: string; code: string };
+
+/**
+ * Answers the sign context of the leaves a signer call names, or undefined when there is none to hand over: for
+ * `swap` the leaves a `prepareTransfer` gives to the service provider, for `claim` the leaves a `prepareClaim` brings
+ * to the wallet. `request` is the first argument of the call.
+ */
+export type SignContextSource = (
+  purpose: 'swap' | 'claim',
+  leafIds: readonly string[],
+  request: unknown,
+) => Promise<SignContext | undefined>;
 
 /** The refusal code of a request whose bytes carry the identity proof's title. */
 export const IDENTITY_PROOF_REFUSAL = 'identity-proof';
@@ -506,6 +522,11 @@ export function proxySigners(
   // Told of every refusal of a Spark signer call, before the call throws: the SDK passes a signer's error on as text
   // of its own, so the wallet learns the code here (SparkWallets).
   onRefused: (refusal: SignRefusal) => void = () => undefined,
+  // The sign context of a `prepareTransfer` (a leaf swap) and of a `prepareClaim`: the device rebuilds the refunds of
+  // their leaves from it and signs for none without it (docs/spark-spike.md, 6.3). With a source, such a call becomes
+  // a sign request only together with its context; one whose leaves have none to hand over is refused here
+  // (`sign-context`), before a sign request is written. Without a source the calls go out as they are.
+  contextOf?: SignContextSource,
 ): { breez: SdkSignerObject; spark: SdkSignerObject } {
   const leafKeys = new Map<unknown, unknown>();
   // The claim signing payload each of this wallet's transfers may still have signed, by transfer id: the message the
@@ -530,8 +551,9 @@ export function proxySigners(
   const jobOf = (method: string) => (method === LOGIN_METHOD ? SESSION_JOB : job());
   const spark: SdkSignerObject = {
     isRemote: () => true,
-    // Asked synchronously by SDK 0.28: the FROST jobs the device gets keep the adaptor form of SDK 0.27 (`adaptorV2`
-    // false), the only one the device signer of `@dfx.swiss/wallet` (SDK 0.27.2) knows.
+    // Asked synchronously by SDK 0.28.3, which sets `adaptorV2` on a FROST job only for a signer that answers true.
+    // The device signer of `@dfx.swiss/wallet` (SDK 0.28.3) refuses every job with that flag (deny by default), so
+    // the answer is false and no job carries it.
     supportsAdaptorV2: () => false,
     getIdentityPublicKey: async () => ({ bytes: hexToBytes(identityPublicKey) }),
   };
@@ -606,9 +628,21 @@ export function proxySigners(
         onRefused({ method, code: LEAF_LIMIT_REFUSAL });
         throw new SignRefusedError(LEAF_LIMIT_REFUSAL);
       }
+      let context: SignContext | undefined;
+      if (contextOf && LEAF_METHODS.has(method)) {
+        const claim = method === 'prepareClaim';
+        const leafIds = claim ? claimLeafIds(args[0]) : transferLeafIds(args[0]);
+        context = leafIds && (await contextOf(claim ? 'claim' : 'swap', leafIds, args[0]));
+        if (!context) {
+          onRefused({ method, code: SIGN_CONTEXT_REFUSAL });
+          throw new SignRefusedError(SIGN_CONTEXT_REFUSAL);
+        }
+      }
       let answer: unknown;
       try {
-        answer = await bridge.call(accountId, current, 'spark', method, args);
+        answer = context
+          ? await bridge.call(accountId, current, 'spark', method, args, context)
+          : await bridge.call(accountId, current, 'spark', method, args);
       } catch (error) {
         if (error instanceof SignRefusedError) {
           onRefused({ method, code: error.code });

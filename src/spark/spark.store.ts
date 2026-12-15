@@ -116,6 +116,12 @@ export type SendRow = {
   fiat: SendFiat | null;
   status: string;
   package: unknown;
+  /** With `package`: the sign context of the leaves it gives away, as the sync service stored it; else null. */
+  signContext: unknown;
+  /** Set while the send is prepared without a package: the value of the leaves a swap gives away first. */
+  swapSats: number | null;
+  /** When the device said the user confirmed the send with its swap, or null. */
+  confirmedAt: Date | null;
   amountSat: number | null;
   feeSat: number | null;
   target: unknown;
@@ -138,7 +144,8 @@ const SIGN_REQUEST_COLUMNS = `"id", "job", "job_ref", "signer", "method", "reque
 const RECEIVE_COLUMNS = `"id", "method", "amount_sats", "description", "status", "payment_request", "error_code",
   "created_at", "updated_at"`;
 const SEND_COLUMNS = `"id", "destination", "amount_sats", "client_request_id", "fiat_amount", "fiat_currency",
-  "fiat_price", "fiat_price_time", "status", "package", "amount_sat", "fee_sat", "target",
+  "fiat_price", "fiat_price_time", "status", "package", "sign_context", "swap_sats", "confirmed_at", "amount_sat",
+  "fee_sat", "target",
   "payment_id", "error_code", "created_at", "prepared_at", "signed_at", "published_at", "expires_at", "updated_at"`;
 /** The sends that count against the open cap of an account. */
 const OPEN_SEND_STATUSES = `('requested', 'prepared', 'signed', 'publishing')`;
@@ -190,6 +197,9 @@ function toSend(row: any): SendRow {
           },
     status: row.status,
     package: row.package,
+    signContext: row.sign_context,
+    swapSats: sats(row.swap_sats),
+    confirmedAt: row.confirmed_at,
     amountSat: sats(row.amount_sat),
     feeSat: sats(row.fee_sat),
     target: row.target,
@@ -640,19 +650,38 @@ export class SparkStore {
 
   /**
    * Stores the device's signature of a prepared, unexpired package and notifies the sync service. Returns false when
-   * the send is not prepared (or has expired).
+   * the send is not prepared (or has expired), or is prepared without a package (it waits for its leaf swap).
    */
   async signSend(accountId: string, id: string, signature: unknown): Promise<boolean> {
     const rows = await this.db.query(
       `WITH signed AS (
          UPDATE "spark_send_request" SET
            "status" = 'signed', "signature" = $3::jsonb, "signed_at" = now(), "updated_at" = now()
-         WHERE "id" = $1 AND "wallet_account_id" = $2 AND "status" = 'prepared'
+         WHERE "id" = $1 AND "wallet_account_id" = $2 AND "status" = 'prepared' AND "package" IS NOT NULL
            AND ("expires_at" IS NULL OR "expires_at" > now())
          RETURNING "id"
        )
        SELECT pg_notify($4, "id"::text) FROM signed`,
       [id, accountId, JSON.stringify(signature), SPARK_CHANNELS.send],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * Stores that the user confirmed a prepared send that waits for a leaf swap (no package yet, `swap_sats` set), and
+   * notifies the sync service, which then carries out that one swap. Once per prepared send: returns false when the
+   * send is confirmed already, is not prepared, has a package, or has expired.
+   */
+  async confirmSend(accountId: string, id: string): Promise<boolean> {
+    const rows = await this.db.query(
+      `WITH confirmed AS (
+         UPDATE "spark_send_request" SET "confirmed_at" = now(), "updated_at" = now()
+         WHERE "id" = $1 AND "wallet_account_id" = $2 AND "status" = 'prepared' AND "package" IS NULL
+           AND "swap_sats" IS NOT NULL AND "confirmed_at" IS NULL AND "expires_at" > now()
+         RETURNING "id"
+       )
+       SELECT pg_notify($3, "id"::text) FROM confirmed`,
+      [id, accountId, SPARK_CHANNELS.send],
     );
     return rows.length > 0;
   }

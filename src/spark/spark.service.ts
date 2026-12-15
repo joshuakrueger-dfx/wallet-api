@@ -94,12 +94,16 @@ function invoiceExpiresAt(destination: string): Date | null {
 /**
  * A send as the routes answer it: the row, what its destination is (`kind`, and for an invoice when it expires), and
  * for an amount entered in fiat that amount and the price it was converted with (`rate`), so the client can show fiat
- * next to the sats and the fee.
+ * next to the sats and the fee. `signContext` is handed through as the sync service stored it: the device reads it
+ * strictly and trusts none of it.
  */
 function sendView(row: SendRow) {
-  const { fiat, ...send } = row;
+  const { fiat, swapSats, confirmedAt, ...send } = row;
   return {
     ...send,
+    // A send whose leaves have to be swapped with the service provider first: what the swap gives away, and when the
+    // user confirmed the send with it. Until then it is prepared without a package.
+    swap: swapSats === null ? null : { sats: swapSats, confirmedAt: iso(confirmedAt) },
     kind: sparkDestinationKind(row.destination),
     invoiceExpiresAt: iso(invoiceExpiresAt(row.destination)),
     amountFiat: fiat ? { amount: fiat.amount, currency: fiat.currency } : null,
@@ -418,6 +422,32 @@ export class SparkService {
   }
 
   /**
+   * Stores that the user confirmed a prepared send that needs a leaf swap first (`swap` of the send, no package yet):
+   * amount, fee and the swap. Only then the sync service carries the swap out, once, and stores the package the
+   * device signs. Sent again for a send that is confirmed already, it changes nothing and answers the send as it is:
+   * one confirmation, one swap.
+   *
+   * 409 `SparkRequestClosed` for a send that is not prepared or has nothing to confirm (it has its package without a
+   * swap); 410 `SparkRequestExpired` when the prepared send ran out before the confirmation arrived.
+   */
+  async confirmSend(accountId: string, id: string) {
+    if (await this.store.confirmSend(accountId, id)) {
+      return this.send(accountId, id);
+    }
+    const row = await this.store.send(accountId, id);
+    if (!row) {
+      throw WalletErrors.sparkRequestNotFound();
+    }
+    if (row.status !== 'prepared' || row.swapSats === null) {
+      throw WalletErrors.sparkRequestClosed();
+    }
+    if (row.confirmedAt === null) {
+      throw WalletErrors.sparkRequestExpired();
+    }
+    return sendView(row);
+  }
+
+  /**
    * Closes a prepared send the device will not sign; `code` is the device's reason, never free text. The send ends
    * `refused`, or `failed` for the code `answer-too-large` (`SparkStore.refuseSend`).
    */
@@ -483,13 +513,16 @@ export class SparkService {
     throw WalletErrors.sparkTooManyOpenRequests();
   }
 
-  /** Throws the error of a signature or refusal that changed nothing: unknown, expired, or no longer prepared. */
+  /**
+   * Throws the error of a signature or refusal that changed nothing: unknown, expired, or no longer prepared. A
+   * prepared send without a package (it waits for its leaf swap) has nothing to sign yet: closed for this step.
+   */
   private async failedSendClose(accountId: string, id: string): Promise<never> {
     const row = await this.store.send(accountId, id);
     if (!row) {
       throw WalletErrors.sparkRequestNotFound();
     }
-    if (row.status === 'prepared') {
+    if (row.status === 'prepared' && row.package !== null) {
       throw WalletErrors.sparkRequestExpired();
     }
     throw WalletErrors.sparkRequestClosed();

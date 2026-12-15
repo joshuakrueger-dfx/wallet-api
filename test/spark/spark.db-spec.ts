@@ -11,6 +11,12 @@ import {
   SPARK_SEND_RENEW_COLUMNS,
 } from '../../src/migrations/1799170000000-SparkSendRenew';
 import {
+  SPARK_CONFIRM_CHECK,
+  SPARK_SIGN_CONTEXT_API_UPDATE,
+  SPARK_SIGN_CONTEXT_COLUMNS,
+  SPARK_SIGN_CONTEXT_SYNC_UPDATE,
+} from '../../src/migrations/1799180000000-SparkSendSignContext';
+import {
   SPARK_ANSWER_TOO_LARGE_CODE,
   SPARK_CHANNELS,
   SendRow,
@@ -353,7 +359,17 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
           privilege: 'INSERT',
           columns: ['amount_sats', 'destination', 'wallet_account_id', ...SPARK_SEND_RENEW_API_INSERT].sort(),
         },
-        { privilege: 'UPDATE', columns: ['error_code', 'signature', 'signed_at', 'status', 'updated_at'] },
+        {
+          privilege: 'UPDATE',
+          columns: [
+            'error_code',
+            'signature',
+            'signed_at',
+            'status',
+            'updated_at',
+            ...SPARK_SIGN_CONTEXT_API_UPDATE,
+          ].sort(),
+        },
       ]);
       expect([...SPARK_SEND_RENEW_API_INSERT]).toEqual([
         'client_request_id',
@@ -1172,6 +1188,182 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
     });
   });
 
+  describe('the sign context and the confirmation of a send (migration SparkSendSignContext)', () => {
+    /** A prepared, unexpired send of ACCOUNT with `values` (`<columns> = <values>`). */
+    const insert = async (values: string) => {
+      const [columns, to] = values.split('=');
+      const rows = await owner.query(
+        `INSERT INTO spark_send_request (wallet_account_id, destination, status, expires_at, ${columns})
+         VALUES ($1, 'spark1swap', 'prepared', now() + interval '1 minute', ${to}) RETURNING id`,
+        [ACCOUNT],
+      );
+      return rows[0].id as string;
+    };
+    const row = async (id: string) =>
+      (
+        await owner.query(
+          `SELECT status, package, sign_context, swap_sats, confirmed_at, swap_started_at FROM spark_send_request
+           WHERE id = $1`,
+          [id],
+        )
+      )[0];
+
+    beforeAll(async () => {
+      await owner.query(`DELETE FROM spark_send_request`);
+    });
+
+    it('lets the endpoints write the confirmation only, and the sync service everything but the confirmation', async () => {
+      const update = (column: string, value: string) => `UPDATE spark_send_request SET "${column}" = ${value}`;
+      const values: Record<string, string> = {
+        sign_context: `'{}'`,
+        swap_sats: '1',
+        confirmed_at: 'now()',
+        swap_started_at: 'now()',
+      };
+      expect(Object.keys(values).sort()).toEqual([...SPARK_SIGN_CONTEXT_COLUMNS].sort());
+      for (const column of SPARK_SIGN_CONTEXT_COLUMNS) {
+        const byApi = (SPARK_SIGN_CONTEXT_API_UPDATE as readonly string[]).includes(column);
+        const bySync = (SPARK_SIGN_CONTEXT_SYNC_UPDATE as readonly string[]).includes(column);
+        // Each column has exactly one writer.
+        expect([column, byApi !== bySync]).toEqual([column, true]);
+        const refused = `permission denied for table spark_send_request`;
+        const change = update(column, values[column]);
+        expect([column, await tryAs(owner, API_ROLE, change)]).toEqual([column, byApi ? 'ok' : refused]);
+        expect([column, await tryAs(owner, SYNC_ROLE, change)]).toEqual([column, bySync ? 'ok' : refused]);
+        // Neither side inserts one of them.
+        const add = `INSERT INTO spark_send_request (wallet_account_id, destination, "${column}") VALUES ($1, 'x', ${values[column]})`;
+        expect(await tryAs(owner, API_ROLE, add, [ACCOUNT])).toBe(refused);
+        expect(await tryAs(owner, SYNC_ROLE, add, [ACCOUNT])).toBe(refused);
+      }
+      expect(SPARK_SIGN_CONTEXT_API_UPDATE).toEqual(['confirmed_at']);
+    });
+
+    it('keeps a confirmation to sends that name a swap, and a taken swap to confirmed sends', async () => {
+      const set = (values: string) => {
+        const [columns, to] = values.split('=');
+        return owner
+          .query(
+            `INSERT INTO spark_send_request (wallet_account_id, destination, ${columns}) VALUES ($1, 'x', ${to})`,
+            [ACCOUNT],
+          )
+          .then(
+            () => 'ok',
+            (error: Error) => error.message,
+          );
+      };
+      expect(await set('confirmed_at = now()')).toContain(SPARK_CONFIRM_CHECK);
+      expect(await set('swap_sats, swap_started_at = 5, now()')).toContain(SPARK_CONFIRM_CHECK);
+      expect(await set('swap_sats = 0')).toContain('violates check constraint');
+      expect(await set('swap_sats = -1')).toContain('violates check constraint');
+      expect(await set('swap_sats = 5')).toBe('ok');
+      expect(await set('swap_sats, confirmed_at = 5, now()')).toBe('ok');
+      expect(await set('swap_sats, confirmed_at, swap_started_at = 5, now(), now()')).toBe('ok');
+      await owner.query(`DELETE FROM spark_send_request`);
+    });
+
+    it('stores the confirmation of a prepared send that waits for its swap once, and notifies the sync service', async () => {
+      const waiting = await insert('swap_sats = 1100');
+      expect(await store.confirmSend(OTHER, waiting)).toBe(false);
+      expect(await notified(0)).toEqual([]);
+      expect(await store.confirmSend(ACCOUNT, waiting)).toBe(true);
+      expect(await notified(1)).toEqual([{ channel: SPARK_CHANNELS.send, payload: waiting }]);
+      const first = (await row(waiting)).confirmed_at as Date;
+      expect(first).toBeInstanceOf(Date);
+      // A second confirmation changes nothing and notifies nobody.
+      expect(await store.confirmSend(ACCOUNT, waiting)).toBe(false);
+      expect((await row(waiting)).confirmed_at).toEqual(first);
+      expect(await notified(1)).toHaveLength(1);
+      expect(await store.send(ACCOUNT, waiting)).toMatchObject({
+        swapSats: 1100,
+        confirmedAt: first,
+        signContext: null,
+      });
+    });
+
+    it.each([
+      ['without a swap to confirm', `package = '{}'`, ''],
+      ['that has its package already', `swap_sats, package = 5, '{}'`, ''],
+      ['that has run out', 'swap_sats = 5', `expires_at = now() - interval '1 second'`],
+      ['that is requested', 'swap_sats = 5', `status = 'requested'`],
+      ['that failed', 'swap_sats = 5', `status = 'failed'`],
+      ['that was refused', 'swap_sats = 5', `status = 'refused'`],
+    ])('stores no confirmation for a send %s', async (_label, values, change) => {
+      const id = await insert(values);
+      if (change) {
+        await owner.query(`ALTER TABLE spark_send_request DISABLE TRIGGER USER`);
+        await owner.query(`UPDATE spark_send_request SET ${change} WHERE id = $1`, [id]);
+        await owner.query(`ALTER TABLE spark_send_request ENABLE TRIGGER USER`);
+      }
+      expect(await store.confirmSend(ACCOUNT, id)).toBe(false);
+      expect((await row(id)).confirmed_at).toBeNull();
+      expect(await notified(0)).toEqual([]);
+    });
+
+    it('takes no signature for a prepared send that has no package', async () => {
+      const waiting = await insert('swap_sats = 1100');
+      expect(await store.signSend(ACCOUNT, waiting, { type: 'transfer' })).toBe(false);
+      expect((await row(waiting)).status).toBe('prepared');
+      // It can still be declined.
+      expect(await store.refuseSend(ACCOUNT, waiting, 'user-declined')).toBe(true);
+    });
+
+    it('clears context, swap and confirmation when a send is renewed: the next swap needs a new confirmation', async () => {
+      const swapped = await insert(
+        `swap_sats, confirmed_at, swap_started_at, package, sign_context = 1100, now(), now(), '{"type":"transfer"}', '{"purpose":"send"}'`,
+      );
+      expect(await store.send(ACCOUNT, swapped)).toMatchObject({
+        swapSats: 1100,
+        signContext: { purpose: 'send' },
+        package: { type: 'transfer' },
+      });
+      expect(await store.renewSend(ACCOUNT, swapped, 10)).toBe(true);
+      expect(await row(swapped)).toEqual({
+        status: 'requested',
+        package: null,
+        sign_context: null,
+        swap_sats: null,
+        confirmed_at: null,
+        swap_started_at: null,
+      });
+      expect(await store.confirmSend(ACCOUNT, swapped)).toBe(false);
+    });
+
+    it('adds the columns to rows that exist, and takes them away again with the renewal as it was', async () => {
+      const columns = async () =>
+        (
+          await owner.query(
+            `SELECT column_name FROM information_schema.columns
+             WHERE table_name = 'spark_send_request' AND column_name = ANY($1::text[]) ORDER BY column_name`,
+            [[...SPARK_SIGN_CONTEXT_COLUMNS]],
+          )
+        ).map((entry: { column_name: string }) => entry.column_name);
+      const check = async () =>
+        (await owner.query(`SELECT 1 FROM pg_constraint WHERE conname = $1`, [SPARK_CONFIRM_CHECK])).length;
+      expect(await columns()).toEqual([...SPARK_SIGN_CONTEXT_COLUMNS].sort());
+      expect(await check()).toBe(1);
+      // SparkSendSignContext is the last migration.
+      await owner.undoLastMigration();
+      expect(await owner.query(`SELECT 1 FROM "migrations" WHERE "name" LIKE 'SparkSendSignContext%'`)).toEqual([]);
+      expect(await columns()).toEqual([]);
+      expect(await check()).toBe(0);
+      // The renewal of the migration before works without the columns.
+      await owner.query(`DELETE FROM spark_send_request`);
+      const [old] = await owner.query(
+        `INSERT INTO spark_send_request (wallet_account_id, destination, status, package)
+         VALUES ($1, 'spark1old', 'prepared', '{}') RETURNING id`,
+        [ACCOUNT],
+      );
+      await owner.query(`UPDATE spark_send_request SET status = 'requested' WHERE id = $1`, [old.id]);
+      expect(await owner.query(`SELECT status, package FROM spark_send_request WHERE id = $1`, [old.id])).toEqual([
+        { status: 'requested', package: null },
+      ]);
+      await owner.runMigrations();
+      expect(await columns()).toEqual([...SPARK_SIGN_CONTEXT_COLUMNS].sort());
+      // A send stored before the migration has none of them, and is read as a send without a swap.
+      expect(await store.send(ACCOUNT, old.id)).toMatchObject({ signContext: null, swapSats: null, confirmedAt: null });
+    });
+  });
+
   it('adds the renewal of a send to rows that exist, and takes it away again', async () => {
     const present = async () => ({
       columns: (
@@ -1191,8 +1383,10 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       trigger: 1,
       function: 1,
     });
-    // SparkSendRenew is the last migration.
-    await owner.undoLastMigration();
+    // SparkSendRenew is not the last migration: revert every later one with it.
+    while ((await owner.query(`SELECT 1 FROM "migrations" WHERE "name" LIKE 'SparkSendRenew%'`)).length > 0) {
+      await owner.undoLastMigration();
+    }
     expect(await owner.query(`SELECT 1 FROM "migrations" WHERE "name" LIKE 'SparkSendRenew%'`)).toEqual([]);
     expect(await present()).toEqual({ columns: [], index: false, trigger: 0, function: 0 });
     await owner.query(`DELETE FROM spark_send_request`);

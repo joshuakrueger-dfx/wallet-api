@@ -150,6 +150,12 @@ export class SparkController {
     return this.spark.renewSend(request.walletAccountId as string, id);
   }
 
+  /** No body: the user confirmed the prepared send with the leaf swap it names; the sync service then swaps once. */
+  @Post('send/:id/confirm')
+  confirmSend(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.spark.confirmSend(request.walletAccountId as string, id);
+  }
+
   @Post('send/:id/refusal')
   refuseSend(
     @Req() request: AuthenticatedRequest,

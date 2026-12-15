@@ -110,6 +110,7 @@ describe('SparkWallets: a silent device does not hold the shared open limiter', 
       liveSessions: jest.fn(async () => sessions),
       setWalletState: jest.fn(async () => undefined),
       interruptedPublishes: jest.fn(async () => undefined),
+      interruptedSwaps: jest.fn(async () => undefined),
     };
     const wallets = new SparkWallets({
       config: CONFIG,

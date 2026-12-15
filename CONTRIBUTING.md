@@ -141,7 +141,8 @@ The heavy suites need a Postgres database. They are no required check and start 
   are not counted in its coverage.
 - `npm run test:spark` (Spark tests; needs `SYNC_TEST_DATABASE_URL` as well): the Spark endpoints, their tables and
   grants, and 100 % coverage of `src/spark/` (the BOLT11 decoder of the destination check included) and the Spark
-  migrations (`1798200000000-SparkWallet`, `1798360000000-SparkIdentityProof`, `1799170000000-SparkSendRenew`).
+  migrations (`1798200000000-SparkWallet`, `1798360000000-SparkIdentityProof`, `1799170000000-SparkSendRenew`,
+  `1799180000000-SparkSendSignContext`).
 
 The A38 job inventory (`.github/a38.json`) and the required checks of `.github/pr-guard.json` cover only the four light
 checks; the three heavy suites are listed as exclusions there. The rule that decides which checks start when is the

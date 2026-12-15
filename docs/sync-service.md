@@ -660,7 +660,7 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   prepared it (SDK `0.28.3` ends every claim with it; `claim-payload.ts`), and a message of an LNURL server is refused on every call that could sign it, both without a row
   ([spark-spike.md](spark-spike.md), section 6.2). The identity public key comes
   from the session, leaf public keys are cached; nothing else is signed here. `supportsAdaptorV2` answers `false`, so
-  FROST jobs keep the form the device signer of SDK `0.27.2` knows. The operator login waits at most
+  no FROST job carries the flag `adaptorV2`, which the device signer (SDK `0.28.3`) refuses. The operator login waits at most
   `SPARK_LOGIN_SIGN_TIMEOUT_SECONDS` (operators refuse after one minute), every other call `SPARK_SIGN_TIMEOUT_SECONDS`.
   A waiting call learns of the answer from the notification `spark_sign_answer` (and polls once a second as a
   fallback).
@@ -688,14 +688,34 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   packages (`buildUnsignedTransferPackage`) and publishes the ones the device signed (`publishSignedTransferPackage`);
   `spark.purge` removes closed sign requests after a day. Errors are stored as short codes, never as SDK text. The
   database listener runs `spark.sessions` on `spark_session` and `spark.requests` on `spark_receive` and `spark_send`.
-- **Leaf swaps.** A wallet holds its sats in leaves of fixed values. When they do not add up to the amount of a send,
-  SDK `0.28.3` answers `buildUnsignedTransferPackage` with a `swap` package first: a transfer of leaves to the SSP,
-  which sends leaves of the same value in the needed denominations back. Nothing leaves the wallet, so the swap is no
-  package for the user to confirm: the sync service carries it out while it prepares the send. It asks the device for
-  the signature as a sign request of that send (`prepareTransfer`; a device signs one without a confirmation only when
-  the receiver is the SSP it has pinned), publishes the swap, lets the SDK claim the leaves that come back (sign
-  requests of the same send), and builds the package again, at most three times. Only a `transfer` package is stored
-  for the device; a send whose package is anything else in the end fails as `unsupported-package`.
+- **Sign context.** The device signs a FROST share only for a refund transaction it built itself, from the data of
+  the leaves it signs for, and checks that data again ([spark-spike.md](spark-spike.md), section 6.3). This service
+  hands it over (`sign-context.ts`): with the package of a send (`sign_context` of the send, purpose `send`), and with
+  the sign request of a `prepareTransfer` (purpose `swap`) and of a `prepareClaim` (purpose `claim`), as
+  `request.context` next to `request.args`. For the wallet's own leaves it reads the SDK's own leaf store, the table
+  `brz_tree_leaves` of the SDK's Postgres storage (`SPARK_STORAGE` as a `postgres://` URL), over a connection of its
+  own that only reads; with a directory as storage there is nothing to read, and every send ends `sign-context`. For
+  the leaves of a claim (a pending transfer) there is no source yet (`claimLeaves` of `SparkWallets`), so every
+  `prepareClaim` is refused before a sign request is written and the wallet state carries `claim-sign-context`:
+  nothing is received until that source exists (spark-spike.md, 6.3, "Claims"). A call without a context to hand
+  over is never written as a sign request (`sign-context`); a package whose leaves are not worth exactly amount plus
+  fee is not stored (`package-value`).
+- **Leaf swaps.** A wallet holds its sats in leaves of fixed values. When they do not add up to amount plus fee of a
+  send, SDK `0.28.3` answers `buildUnsignedTransferPackage` with a `swap` package first: a transfer of leaves to the
+  SSP, which sends leaves of the same value in the needed denominations back. The device signs such a swap only
+  inside a send the user confirmed, so nothing is swapped while a send is prepared ([spark-spike.md](spark-spike.md),
+  section 6.4). `spark.requests` stores the send `prepared` without a package, with amount, fee and the value to swap
+  (`swap_sats`); the device stores the user's confirmation through `POST /v1/wallet/spark/send/:id/confirm`
+  (`confirmed_at`); only then this service takes the confirmation (`swap_started_at`, once), asks the device for the
+  swap as a sign request of that send (`prepareTransfer` with its `swap` context), publishes it, lets the SDK claim the
+  leaves that come back (sign requests of the same send), builds the package again, and stores it with its `send`
+  context. Before it asks, it takes the leaves the total does not need out of the SDK's swap package (the device
+  refuses a swap that gives away more than the payment needs) and asks for no swap of more than 1,000,000 sats. One
+  swap per confirmation: a send that needs another swap afterwards fails (`swap-incomplete`), one that is no longer
+  what the user confirmed when the swap is to run fails without a signature (`swap-changed`), and one whose swap this
+  service did not finish before it stopped fails when the wallet opens again (`swap-interrupted`; the leaves come back
+  with the next claim). Only a `transfer` package is stored for the device; anything else fails as
+  `unsupported-package`.
 - **Publishing once.** A signed send is claimed (`publishing`) before its package goes to the operators and is never
   published again. Any error of the publish, and a publish that a stop interrupted, leaves it `unknown`: the SDK's
   error text does not tell reliably whether the package reached the operators. A sync then looks for its payment (the

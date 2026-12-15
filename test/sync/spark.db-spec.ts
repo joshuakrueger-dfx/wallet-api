@@ -176,6 +176,7 @@ describe('Spark sync statements as wallet_sync (step S2)', () => {
 
     await store.prepareSend(requested, {
       package: { type: 'transfer' },
+      signContext: { purpose: 'send', leaves: [] },
       amountSat: 1000,
       feeSat: 3,
       target: null,
@@ -278,6 +279,7 @@ describe('Spark sync statements as wallet_sync (step S2)', () => {
     const id = created?.row.id as string;
     const prepared = (paymentId: string, expiresAt: Date) => ({
       package: { type: 'transfer', prepareTransfer: { transferId: paymentId } },
+      signContext: { purpose: 'send', leaves: [] },
       amountSat: 1000,
       feeSat: 3,
       target: null,
@@ -358,6 +360,131 @@ describe('Spark sync statements as wallet_sync (step S2)', () => {
       await runner.rollbackTransaction();
       await runner.release();
     }
+  });
+
+  it('swaps the leaves of a send only after the device stored the confirmation, once, and may not confirm itself', async () => {
+    const account = '00000000-0000-4000-8000-0000000005d4';
+    await owner.query('INSERT INTO wallet_account (id) VALUES ($1)', [account]);
+    const endpoints = new SparkStore(api);
+    const created = await endpoints.createSend(
+      account,
+      { destination: 'spark1swap', amountSats: 1000, clientRequestId: null, fiat: null },
+      10,
+    );
+    const id = (created as { row: { id: string } }).row.id;
+    const row = async () =>
+      (
+        await owner.query(
+          `SELECT status, package, sign_context, swap_sats, amount_sat, fee_sat, confirmed_at, swap_started_at, error_code
+           FROM spark_send_request WHERE id = $1`,
+          [id],
+        )
+      )[0];
+    const soon = () => new Date(Date.now() + 60_000);
+
+    // Prepared for its swap: amount, fee and the value to swap, no package. Not among the work, and nothing to take.
+    await store.prepareSwap(id, { amountSat: 1000, feeSat: 3, swapSats: 1100, expiresAt: soon() });
+    expect(await row()).toMatchObject({ status: 'prepared', package: null, swap_sats: '1100', amount_sat: '1000' });
+    expect(await store.openSends([account])).toEqual([]);
+    expect(await store.claimSwap(id)).toBeUndefined();
+    // The endpoints answer what the user confirms, and take no signature for a send without a package.
+    expect(await endpoints.send(account, id)).toMatchObject({ swapSats: 1100, confirmedAt: null, package: null });
+    expect(await endpoints.signSend(account, id, { type: 'transfer' })).toBe(false);
+
+    // The device stores the confirmation, once; only then the send is work for the sync service.
+    expect(await endpoints.confirmSend(OTHER, id)).toBe(false);
+    expect(await endpoints.confirmSend(account, id)).toBe(true);
+    expect(await endpoints.confirmSend(account, id)).toBe(false);
+    expect((await store.openSends([account])).map((send) => [send.id, send.status])).toEqual([[id, 'confirmed']]);
+
+    // The sync service takes the confirmation once, whatever happens afterwards.
+    expect(await store.claimSwap(id)).toEqual({ amountSat: 1000, feeSat: 3, swapSats: 1100 });
+    expect(await store.claimSwap(id)).toBeUndefined();
+    expect(await store.openSends([account])).toEqual([]);
+
+    // The package after the swap, with its context: the send is signed like any other from here.
+    const context = { purpose: 'send', leaves: [{ leafId: 'a' }] };
+    await store.storeSwappedPackage(id, {
+      package: { type: 'transfer' },
+      signContext: context,
+      target: null,
+      paymentId: 'transfer-swap',
+      expiresAt: soon(),
+    });
+    expect(await endpoints.send(account, id)).toMatchObject({
+      status: 'prepared',
+      package: { type: 'transfer' },
+      signContext: context,
+      swapSats: 1100,
+      paymentId: 'transfer-swap',
+    });
+    // No second package for the same swap, and no second confirmation.
+    await store.storeSwappedPackage(id, {
+      package: { type: 'other' },
+      signContext: {},
+      target: null,
+      paymentId: 'x',
+      expiresAt: soon(),
+    });
+    expect((await row()).package).toEqual({ type: 'transfer' });
+    expect(await endpoints.confirmSend(account, id)).toBe(false);
+    expect(await endpoints.signSend(account, id, { type: 'transfer' })).toBe(true);
+
+    // The sync service cannot confirm for the user, and the endpoints cannot write what the sync service decides.
+    const refused = async (role: string, sql: string) => {
+      const runner = owner.createQueryRunner();
+      await runner.startTransaction();
+      try {
+        await runner.query(`SET LOCAL ROLE "${role}"`);
+        await expect(runner.query(sql)).rejects.toThrow('permission denied');
+      } finally {
+        await runner.rollbackTransaction();
+        await runner.release();
+      }
+    };
+    await refused(SYNC_ROLE, `UPDATE spark_send_request SET confirmed_at = now()`);
+    await refused(API_ROLE, `UPDATE spark_send_request SET swap_started_at = now()`);
+    await refused(API_ROLE, `UPDATE spark_send_request SET swap_sats = 1`);
+    await refused(API_ROLE, `UPDATE spark_send_request SET sign_context = '{}'`);
+  });
+
+  it('fails a send whose swap was taken and never ended, and leaves every other send as it is', async () => {
+    const account = '00000000-0000-4000-8000-0000000005d5';
+    await owner.query('INSERT INTO wallet_account (id) VALUES ($1)', [account]);
+    const insert = async (confirmed: boolean, started: boolean, withPackage: boolean, forAccount = account) =>
+      (
+        await owner.query(
+          `INSERT INTO spark_send_request
+             (wallet_account_id, destination, status, swap_sats, confirmed_at, swap_started_at, package, expires_at)
+           VALUES ($1, 'x', 'prepared', 5, ${confirmed ? 'now()' : 'NULL'}, ${started ? 'now()' : 'NULL'},
+                   ${withPackage ? `'{}'` : 'NULL'}, now() + interval '1 minute')
+           RETURNING id`,
+          [forAccount],
+        )
+      )[0].id as string;
+    const waiting = await insert(false, false, false);
+    const confirmed = await insert(true, false, false);
+    const interrupted = await insert(true, true, false);
+    const swapped = await insert(true, true, true);
+    const foreign = await insert(true, true, false, OTHER);
+    await store.interruptedSwaps(account);
+    const rows = await owner.query(`SELECT id, status, error_code FROM spark_send_request WHERE id = ANY($1::uuid[])`, [
+      [waiting, confirmed, interrupted, swapped, foreign],
+    ]);
+    const byId = new Map(rows.map((entry: { id: string }) => [entry.id, entry]));
+    expect(byId.get(interrupted)).toMatchObject({ status: 'failed', error_code: 'swap-interrupted' });
+    for (const untouched of [waiting, confirmed, swapped, foreign]) {
+      expect(byId.get(untouched)).toMatchObject({ status: 'prepared', error_code: null });
+    }
+    // A failed send is no work, and its confirmation cannot be taken.
+    expect((await store.openSends([account])).map((send) => send.id)).toEqual([confirmed]);
+    expect(await store.claimSwap(interrupted)).toBeUndefined();
+    // Neither is one that ran out before the swap was taken.
+    await owner.query(`UPDATE spark_send_request SET expires_at = now() - interval '1 second' WHERE id = $1`, [
+      confirmed,
+    ]);
+    expect(await store.openSends([account])).toEqual([]);
+    expect(await store.claimSwap(confirmed)).toBeUndefined();
   });
 
   it('counts the request timeout of a renewed send from its renewal', async () => {

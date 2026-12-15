@@ -71,6 +71,7 @@ const SPARK_RECEIVE = '00000000-0000-4000-8000-0000000005b1';
 const SPARK_SEND = '00000000-0000-4000-8000-0000000005c1';
 const SPARK_REFUSED_SEND = '00000000-0000-4000-8000-0000000005c2';
 const SPARK_RENEWED_SEND = '00000000-0000-4000-8000-0000000005c3';
+const SPARK_SWAP_SEND = '00000000-0000-4000-8000-0000000005c4';
 
 /** The transaction the receipt case renders: the stored previous transaction of storeSyncedChain, paying RECEIVE. */
 const RECEIPT_TXID = spendableUtxo(100_000, 'f').txid;
@@ -649,6 +650,14 @@ function cases(context: Context): Case[] {
       status: 201,
       method: 'POST',
       path: `/v1/wallet/spark/send/${SPARK_RENEWED_SEND}/renew`,
+      session: true,
+    },
+    {
+      route: 'POST /v1/wallet/spark/send/:id/confirm',
+      label: 'Spark send confirmation',
+      status: 201,
+      method: 'POST',
+      path: `/v1/wallet/spark/send/${SPARK_SWAP_SEND}/confirm`,
       session: true,
     },
     {
@@ -1443,6 +1452,13 @@ async function storeSparkRows(dataSource: DataSource): Promise<void> {
       [id, ACCOUNT_ID, VALID_SPARK_ADDRESS],
     );
   }
+  // A send that waits for the confirmation of its leaf swap: prepared without a package.
+  await dataSource.query(
+    `INSERT INTO spark_send_request
+       (id, wallet_account_id, destination, amount_sats, status, amount_sat, fee_sat, swap_sats, prepared_at, expires_at)
+     VALUES ($1, $2, $3, 1000, 'prepared', 1000, 0, 1024, now(), now() + interval '1 hour')`,
+    [SPARK_SWAP_SEND, ACCOUNT_ID, VALID_SPARK_ADDRESS],
+  );
 }
 
 /**

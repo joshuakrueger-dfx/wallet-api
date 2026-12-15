@@ -39,6 +39,7 @@ function fakeService(): FakeService {
     signSend: jest.fn(async () => ({ id: ID })),
     refuseSend: jest.fn(async () => ({ id: ID })),
     renewSend: jest.fn(async () => ({ id: ID })),
+    confirmSend: jest.fn(async () => ({ id: ID })),
     sends: jest.fn(async () => ({ sends: [{ id: ID }] })),
   };
 }
@@ -83,6 +84,7 @@ const ROUTES: [string, string, unknown][] = [
   ['POST', `/v1/wallet/spark/send/${ID}/signature`, { signature: {} }],
   ['POST', `/v1/wallet/spark/send/${ID}/refusal`, { code: 'policy' }],
   ['POST', `/v1/wallet/spark/send/${ID}/renew`, undefined],
+  ['POST', `/v1/wallet/spark/send/${ID}/confirm`, undefined],
   ['GET', '/v1/wallet/spark/sends', undefined],
 ];
 
@@ -405,6 +407,24 @@ describe('Spark routes while the spark family is on', () => {
       expect(service.sends).not.toHaveBeenCalled();
     },
   );
+
+  it('confirms a send for the account of the session, with or without a body, and answers the send', async () => {
+    service.confirmSend.mockClear();
+    let response = await request(baseUrl, 'POST', `/v1/wallet/spark/send/${ID}/confirm`);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ id: ID });
+    expect(service.confirmSend.mock.calls).toEqual([[ACCOUNT, ID]]);
+    response = await request(baseUrl, 'POST', `/v1/wallet/spark/send/${ID}/confirm`, { amountSat: 1 });
+    expect(response.status).toBe(201);
+    // Nothing of a body reaches the service: what is confirmed is the send as it is stored.
+    expect(service.confirmSend.mock.calls).toEqual([
+      [ACCOUNT, ID],
+      [ACCOUNT, ID],
+    ]);
+    response = await request(baseUrl, 'POST', '/v1/wallet/spark/send/x/confirm');
+    expect(response.status).toBe(400);
+    expect(service.confirmSend).toHaveBeenCalledTimes(2);
+  });
 
   it('renews a send, with or without a body', async () => {
     let response = await request(baseUrl, 'POST', `/v1/wallet/spark/send/${ID}/renew`);
