@@ -9,6 +9,9 @@ import {
   SparkSdkLoader,
 } from './sdk-port';
 import {
+  ANSWER_TOO_LARGE_REFUSAL,
+  LEAF_LIMIT_REFUSAL,
+  MAX_SIGN_LEAVES,
   SESSION_JOB,
   SignBridge,
   SignJob,
@@ -16,6 +19,7 @@ import {
   SignStoppedError,
   SignTimeoutError,
   proxySigners,
+  signLeafCount,
 } from './sign-bridge';
 import { decodeSparkValue, encodeSparkValue } from './spark-codec';
 import type { SparkSyncConfig } from './spark-config';
@@ -53,6 +57,24 @@ export function sparkReopenDelayMs(failures: number): number {
 }
 
 /**
+ * The refusals that say a signature could not be had because of its size, each an error code of its own: `leaf-limit`
+ * (the proxy signer's leaf cap, `MAX_SIGN_LEAVES`: no sign request was written) and `answer-too-large` (the device
+ * refused a sign request after wallet-api answered its answer with 413 `SparkAnswerTooLarge`). Neither changes when
+ * the same request is tried again, so a send ends with it (`failed`) and a sync reports it with the wallet state.
+ */
+export const SIZE_REFUSALS: ReadonlySet<string> = new Set([LEAF_LIMIT_REFUSAL, ANSWER_TOO_LARGE_REFUSAL]);
+
+/** The wallet state's error code for a claim that a size refusal stopped: `claim-leaf-limit`, `claim-answer-too-large`. */
+export const claimRefusalCode = (code: string): string => `claim-${code}`;
+
+/** A send whose package covers more leaves than a device is asked to sign (`MAX_SIGN_LEAVES`); it is never stored. */
+export class LeafLimitError extends Error {
+  constructor() {
+    super('leaf limit');
+  }
+}
+
+/**
  * A short, stable code for an error of the SDK or the signer bridge. The SDK's message text is matched, never stored:
  * it may carry addresses or invoice data.
  */
@@ -70,8 +92,11 @@ export function sparkErrorCode(error: unknown): string {
   if (error instanceof UnsupportedPackageError) {
     return 'unsupported-package';
   }
+  if (error instanceof LeafLimitError) {
+    return LEAF_LIMIT_REFUSAL;
+  }
   if (error instanceof SignRefusedError) {
-    return 'signer-refused';
+    return SIZE_REFUSALS.has(error.code) ? error.code : 'signer-refused';
   }
   if (error instanceof SignTimeoutError) {
     return 'signer-timeout';
@@ -169,6 +194,11 @@ type Wallet = {
   /** The proxy signers of the wallet's SDK instance; the sync service asks them itself only for a leaf swap. */
   signers?: { spark: SdkSignerObject };
   job: SignJob;
+  /**
+   * The size refusal (`SIZE_REFUSALS`) of a signer call during the work that runs now, or null: the SDK passes a
+   * signer's error on as text of its own, so the work reads the code here. Cleared when a piece of work starts.
+   */
+  refusal: string | null;
   tail: Promise<void>;
   /** Keys of the work queued or running, so a job does not queue the same work twice. */
   queued: Set<string>;
@@ -388,6 +418,7 @@ export class SparkWallets {
       identityPublicKey: session.identityPublicKey,
       state: 'opening',
       job: SESSION_JOB,
+      refusal: null,
       tail: Promise.resolve(),
       queued: new Set(),
       backfillOffset: 0,
@@ -416,7 +447,17 @@ export class SparkWallets {
     try {
       await this.deps.store.setWalletState(accountId, { status: 'connecting' });
       const module = await this.deps.loader.load();
-      const signers = proxySigners(this.deps.bridge, accountId, identityPublicKey, () => wallet.job);
+      const signers = proxySigners(
+        this.deps.bridge,
+        accountId,
+        identityPublicKey,
+        () => wallet.job,
+        ({ code }) => {
+          if (SIZE_REFUSALS.has(code)) {
+            wallet.refusal = code;
+          }
+        },
+      );
       sdk = await buildSparkSdk(module, {
         network: SPARK_NETWORK,
         apiKey: this.deps.config.apiKey,
@@ -539,6 +580,7 @@ export class SparkWallets {
       try {
         if (wallet.state === 'open') {
           wallet.job = job;
+          wallet.refusal = null;
           await work(wallet.sdk as SdkInstance);
         }
       } catch (error) {
@@ -568,13 +610,27 @@ export class SparkWallets {
 
   /** Syncs the wallet and stores its balance, its new payments and the outcome of sends that was not known. */
   private async sync(wallet: Wallet, sdk: SdkInstance): Promise<void> {
-    await sdk.syncWallet({});
+    try {
+      await sdk.syncWallet({});
+    } catch (error) {
+      // A claim that a size refusal stopped (`SIZE_REFUSALS`) leaves the wallet usable: it stays `ready` with the
+      // balance it had and says why the transfer is not claimed. The transfer stays pending at the operators.
+      if (wallet.refusal) {
+        await this.deps.store.setWalletState(wallet.accountId, {
+          status: 'ready',
+          errorCode: claimRefusalCode(wallet.refusal),
+        });
+      }
+      throw error;
+    }
     const info = await sdk.getInfo({ ensureSynced: false });
     await this.storePayments(wallet, sdk);
     await this.deps.store.settleSends(wallet.accountId);
+    // The same when the SDK went on after the refused claim: the balance is stored with the reason next to it.
     await this.deps.store.setWalletState(wallet.accountId, {
       status: 'ready',
       balanceSats: toNumber(info.balanceSats),
+      ...(wallet.refusal ? { errorCode: claimRefusalCode(wallet.refusal) } : {}),
     });
   }
 
@@ -719,6 +775,11 @@ export class SparkWallets {
         ...(request.amountSats !== null ? { amount: BigInt(request.amountSats) } : {}),
       });
       const unsigned = await this.transferPackage(wallet, sdk, prepareResponse);
+      // The leaf cap of a package: the device would answer its `prepareTransfer` with a signature too large to store.
+      // Checked before the package is stored, so no device is asked to sign it.
+      if (signLeafCount(unsigned.prepareTransfer) > MAX_SIGN_LEAVES) {
+        throw new LeafLimitError();
+      }
       if (wallet.state !== 'open') {
         return;
       }
@@ -735,7 +796,9 @@ export class SparkWallets {
       // than other work.
       wallet.packages.set(request.id, expiresAt);
     } catch (error) {
-      await this.deps.store.failSend(request.id, sparkErrorCode(error));
+      // A size refusal of a signer call of this prepare (the leaf swap of a send) names the end of the send, whatever
+      // the SDK made of the signer's error.
+      await this.deps.store.failSend(request.id, wallet.refusal ?? sparkErrorCode(error));
     } finally {
       wallet.preparing--;
     }

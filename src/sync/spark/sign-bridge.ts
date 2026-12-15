@@ -1,6 +1,7 @@
 import { types } from 'node:util';
 import { SPARK_IDENTITY_PROOF_TITLE } from '../../spark/spark-session';
 import { SPARK_LIMITS } from '../../spark/spark.service';
+import { SPARK_ANSWER_TOO_LARGE_CODE } from '../../spark/spark.store';
 import type { Queryable } from '../database';
 import { claimSigningPayload } from './claim-payload';
 import { loginChallengeRefusal } from './login-challenge';
@@ -206,6 +207,42 @@ export class SignBridge {
 function hexToBytes(hex: string): number[] {
   return [...Buffer.from(hex, 'hex')];
 }
+
+/**
+ * What one leaf adds to the device's answer to `prepareClaim`, as wallet-api serializes it: the answer for a swap of
+ * 14 leaves was 74,664 bytes, 5,333 per leaf, rounded up here. The answer to `prepareTransfer` grows the same way
+ * (per leaf an encrypted package for every operator, and a new leaf key).
+ */
+export const SIGN_ANSWER_BYTES_PER_LEAF = 5_400;
+
+/**
+ * The most leaves a `prepareClaim` or a `prepareTransfer` may cover: as many as fit into half of the largest answer
+ * wallet-api stores (`SPARK_LIMITS.maxAnswerBytes`, 512 KiB), 48. The other half is the margin for answers that grow
+ * faster than the one measured (more operators, larger packages). A request over it is never put to a device: its
+ * answer could not be stored (413 `SparkAnswerTooLarge`), and the device would have signed for nothing.
+ */
+export const MAX_SIGN_LEAVES = Math.floor(SPARK_LIMITS.maxAnswerBytes / 2 / SIGN_ANSWER_BYTES_PER_LEAF);
+
+/** The refusal code of a `prepareClaim` or `prepareTransfer` over more leaves than `MAX_SIGN_LEAVES`. */
+export const LEAF_LIMIT_REFUSAL = 'leaf-limit';
+
+/**
+ * The refusal code of a device whose answer wallet-api did not store because it was too large (413
+ * `SparkAnswerTooLarge`): the device refuses the sign request with it instead of sending the answer again.
+ */
+export const ANSWER_TOO_LARGE_REFUSAL = SPARK_ANSWER_TOO_LARGE_CODE;
+
+/** The signer calls whose request names the leaves it covers (`leaves` of the first argument). */
+const LEAF_METHODS = new Set<string>(['prepareClaim', 'prepareTransfer']);
+
+/** How many leaves the request of a `prepareClaim` or `prepareTransfer` covers; 0 when it names none as a list. */
+export function signLeafCount(request: unknown): number {
+  const leaves = (Object(request) as { leaves?: unknown }).leaves;
+  return Array.isArray(leaves) ? leaves.length : 0;
+}
+
+/** A refusal of a Spark signer call, by the proxy itself or by the device: the method and the refusal code. */
+export type SignRefusal = { method: string; code: string };
 
 /** The refusal code of a request whose bytes carry the identity proof's title. */
 export const IDENTITY_PROOF_REFUSAL = 'identity-proof';
@@ -466,6 +503,9 @@ export function proxySigners(
   accountId: string,
   identityPublicKey: string,
   job: () => SignJob,
+  // Told of every refusal of a Spark signer call, before the call throws: the SDK passes a signer's error on as text
+  // of its own, so the wallet learns the code here (SparkWallets).
+  onRefused: (refusal: SignRefusal) => void = () => undefined,
 ): { breez: SdkSignerObject; spark: SdkSignerObject } {
   const leafKeys = new Map<unknown, unknown>();
   // The claim signing payload each of this wallet's transfers may still have signed, by transfer id: the message the
@@ -560,7 +600,21 @@ export function proxySigners(
         // A claim that is prepared again starts over: the message of its earlier attempt is no longer signed.
         openClaims.delete(claimed);
       }
-      const answer = await bridge.call(accountId, current, 'spark', method, args);
+      // The leaf cap: a claim or a transfer over more leaves than fit into an answer wallet-api stores is refused
+      // here, before any sign request is written, so no device signs for an answer that cannot be stored.
+      if (LEAF_METHODS.has(method) && signLeafCount(args[0]) > MAX_SIGN_LEAVES) {
+        onRefused({ method, code: LEAF_LIMIT_REFUSAL });
+        throw new SignRefusedError(LEAF_LIMIT_REFUSAL);
+      }
+      let answer: unknown;
+      try {
+        answer = await bridge.call(accountId, current, 'spark', method, args);
+      } catch (error) {
+        if (error instanceof SignRefusedError) {
+          onRefused({ method, code: error.code });
+        }
+        throw error;
+      }
       if (typeof claimed === 'string' && CLAIM_JOBS.has(current.job)) {
         const payload = claimSigningPayload(args[0], answer);
         if (payload && payload.length <= MAX_CLAIM_MESSAGE_BYTES) {

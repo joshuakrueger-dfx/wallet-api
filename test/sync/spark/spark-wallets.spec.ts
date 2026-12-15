@@ -1,7 +1,7 @@
-import { operatorLoginChallenge } from '../support/login-challenge';
 import type { SdkInstance, SdkPayment, SparkSdkLoader } from '../../../src/sync/spark/sdk-port';
 import {
   LOGIN_METHOD,
+  MAX_SIGN_LEAVES,
   SignBridge,
   SignJob,
   SignRefusedError,
@@ -12,8 +12,10 @@ import { SparkChainService, sparkFiatService, sparkLnurlClient } from '../../../
 import type { SparkSyncConfig } from '../../../src/sync/spark/spark-config';
 import type { SendRequest, SparkSyncStore } from '../../../src/sync/spark/spark-store';
 import {
+  LeafLimitError,
   Limiter,
   MAX_PREPARE_SWAPS,
+  SIZE_REFUSALS,
   SPARK_FAILURE_MEMORY_MS,
   SPARK_MAX_PAYMENT_PAGES,
   SPARK_PAYMENTS_PER_PAGE,
@@ -21,11 +23,13 @@ import {
   SPARK_REOPEN_MAX_MS,
   SparkWallets,
   UnsupportedPackageError,
+  claimRefusalCode,
   sparkErrorCode,
   sparkReopenDelayMs,
   toStoredPayment,
 } from '../../../src/sync/spark/spark-wallets';
 import { MemoryLogger } from '../support/fakes';
+import { operatorLoginChallenge } from '../support/login-challenge';
 
 const A = '00000000-0000-4000-8000-0000000000a1';
 const B = '00000000-0000-4000-8000-0000000000b2';
@@ -215,6 +219,7 @@ function setup(
     clock,
     log,
     labels,
+    bridge,
     chain,
     /** The identities the next builds answer, in order (ID_A once the list is empty). */
     identities,
@@ -1581,6 +1586,165 @@ describe('SparkWallets jobs', () => {
       expect(sdk.publishSignedTransferPackage).not.toHaveBeenCalled();
       expect(store.prepareSend).not.toHaveBeenCalled();
       expect(store.failSend).toHaveBeenCalledWith('s1', 'unsupported-package');
+    });
+  });
+
+  describe('the leaf cap and answers too large to store', () => {
+    const leaves = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `leaf-${index}` }));
+    const unsignedWith = (count: number) => ({
+      type: 'transfer',
+      prepareTransfer: { transferId: 't1', receiverPublicKey: [2], leaves: leaves(count) },
+      amountSat: 1000,
+      feeSat: 3,
+      target: { type: 'spark', address: 'spark1x' },
+    });
+    /** What the SDK makes of a signer's error: an error of its own with a text, never the signer's error object. */
+    const sdkError = () => new Error('Signer error: external signer failed');
+    const signer = (sdk: FakeSdk) => (sdk.signers as Signers).spark;
+
+    it('fails a send whose package covers more leaves than the cap as leaf-limit, and stores no package', async () => {
+      const { wallets, store, sdk } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'spark1x', 1000)]);
+      sdk.buildUnsignedTransferPackage.mockResolvedValueOnce(unsignedWith(MAX_SIGN_LEAVES + 1));
+      await wallets.requests();
+      await wallets.idle();
+      expect(store.failSend).toHaveBeenCalledWith('s1', 'leaf-limit');
+      expect(store.prepareSend).not.toHaveBeenCalled();
+    });
+
+    it('stores the package of a send that covers exactly as many leaves as the cap', async () => {
+      const { wallets, store, sdk } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'spark1x', 1000)]);
+      sdk.buildUnsignedTransferPackage.mockResolvedValueOnce(unsignedWith(MAX_SIGN_LEAVES));
+      await wallets.requests();
+      await wallets.idle();
+      expect(store.prepareSend).toHaveBeenCalledWith('s1', expect.objectContaining({ paymentId: 't1' }));
+      expect(store.failSend).not.toHaveBeenCalled();
+    });
+
+    it('fails a send whose swap is over the cap as leaf-limit, whatever the SDK makes of the refusal, without a sign request', async () => {
+      const { wallets, store, sdk, labels } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'spark1x', 1000)]);
+      sdk.buildUnsignedTransferPackage.mockImplementationOnce(async () => {
+        await signer(sdk)
+          .prepareTransfer({ transferId: 't0', leaves: leaves(MAX_SIGN_LEAVES + 1) })
+          .catch(() => undefined);
+        throw sdkError();
+      });
+      await wallets.requests();
+      await wallets.idle();
+      expect(store.failSend).toHaveBeenCalledWith('s1', 'leaf-limit');
+      expect(labels.map((label) => label.method)).not.toContain('prepareTransfer');
+      expect(store.prepareSend).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'the device refuses a sign request because its answer was too large to store',
+        'answer-too-large',
+        'answer-too-large',
+      ],
+      ['the device refuses a sign request for another reason', 'policy', 'unknown'],
+    ])('ends a send as failed when %s', async (_label, refusal, code) => {
+      const { wallets, store, sdk, bridge } = await opened();
+      store.openSends.mockResolvedValue([requested('s1', 'spark1x', 1000)]);
+      sdk.buildUnsignedTransferPackage.mockImplementationOnce(async () => {
+        bridge.call.mockRejectedValueOnce(new SignRefusedError(refusal));
+        await signer(sdk)
+          .prepareClaim({ transferId: 't0', leaves: leaves(1) })
+          .catch(() => undefined);
+        throw sdkError();
+      });
+      await wallets.requests();
+      await wallets.idle();
+      expect(store.failSend).toHaveBeenCalledWith('s1', code);
+      expect(store.prepareSend).not.toHaveBeenCalled();
+    });
+
+    it('names a size refusal the signer error itself carries, and no other refusal', () => {
+      expect(sparkErrorCode(new LeafLimitError())).toBe('leaf-limit');
+      expect(sparkErrorCode(new SignRefusedError('leaf-limit'))).toBe('leaf-limit');
+      expect(sparkErrorCode(new SignRefusedError('answer-too-large'))).toBe('answer-too-large');
+      expect(sparkErrorCode(new SignRefusedError('policy'))).toBe('signer-refused');
+      expect([...SIZE_REFUSALS].sort()).toEqual(['answer-too-large', 'leaf-limit']);
+      expect(claimRefusalCode('leaf-limit')).toBe('claim-leaf-limit');
+    });
+
+    it.each([
+      ['a claim over the cap, without a sign request', MAX_SIGN_LEAVES + 1, undefined, 'claim-leaf-limit'],
+      ['a claim whose answer the device could not store', 1, 'answer-too-large', 'claim-answer-too-large'],
+    ])('keeps the wallet ready and says why when a sync fails on %s', async (_label, count, refusal, code) => {
+      const { wallets, store, sdk, bridge, labels, log } = await opened();
+      sdk.syncWallet.mockImplementationOnce(async () => {
+        if (refusal) {
+          bridge.call.mockRejectedValueOnce(new SignRefusedError(refusal));
+        }
+        await signer(sdk)
+          .prepareClaim({ transferId: 't0', leaves: leaves(count) })
+          .catch(() => undefined);
+        throw sdkError();
+      });
+      await wallets.syncAll();
+      await wallets.idle();
+      expect(store.setWalletState.mock.calls).toEqual([[A, { status: 'ready', errorCode: code }]]);
+      // Over the cap the device is not asked at all.
+      expect(bridge.call.mock.calls.filter((entry) => entry[3] === 'prepareClaim')).toHaveLength(refusal ? 1 : 0);
+      expect(labels).toEqual([]);
+      expect(log.entries.some((entry) => entry.message === 'spark work failed')).toBe(true);
+      // Nothing of the sync is stored: the balance and the payments stay as the last sync left them.
+      expect(store.upsertPayments).not.toHaveBeenCalled();
+    });
+
+    it('stores the balance with the reason when the SDK goes on after a refused claim', async () => {
+      const { wallets, store, sdk } = await opened();
+      sdk.syncWallet.mockImplementationOnce(async () => {
+        await signer(sdk)
+          .prepareClaim({ transferId: 't0', leaves: leaves(MAX_SIGN_LEAVES + 1) })
+          .catch(() => undefined);
+        return {};
+      });
+      await wallets.syncAll();
+      await wallets.idle();
+      expect(store.setWalletState.mock.calls).toEqual([
+        [A, { status: 'ready', balanceSats: 2500, errorCode: 'claim-leaf-limit' }],
+      ]);
+    });
+
+    it('clears the reason with the next sync that claims, and carries no refusal into other work', async () => {
+      const { wallets, store, sdk } = await opened();
+      sdk.syncWallet.mockImplementationOnce(async () => {
+        await signer(sdk)
+          .prepareClaim({ transferId: 't0', leaves: leaves(MAX_SIGN_LEAVES + 1) })
+          .catch(() => undefined);
+        throw sdkError();
+      });
+      await wallets.syncAll();
+      await wallets.idle();
+      store.setWalletState.mockClear();
+      // A send that fails for a reason of its own keeps that reason.
+      store.openSends.mockResolvedValue([requested('s1', 'nonsense', null)]);
+      sdk.prepareSendPayment.mockRejectedValueOnce(new Error('Invalid input'));
+      await wallets.requests();
+      await wallets.idle();
+      expect(store.failSend).toHaveBeenCalledWith('s1', 'invalid-destination');
+      // The store writes no error code for a state without one, which clears the stored one.
+      await wallets.syncAll();
+      await wallets.idle();
+      expect(store.setWalletState.mock.calls).toEqual([[A, { status: 'ready', balanceSats: 2500 }]]);
+    });
+
+    it('writes no state for a sync that fails without a size refusal', async () => {
+      const { wallets, store, sdk, bridge } = await opened();
+      sdk.syncWallet.mockImplementationOnce(async () => {
+        bridge.call.mockRejectedValueOnce(new SignRefusedError('policy'));
+        await signer(sdk)
+          .prepareClaim({ transferId: 't0', leaves: leaves(1) })
+          .catch(() => undefined);
+        throw sdkError();
+      });
+      await wallets.syncAll();
+      await wallets.idle();
+      expect(store.setWalletState).not.toHaveBeenCalled();
     });
   });
 

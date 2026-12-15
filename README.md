@@ -360,24 +360,24 @@ new package. The details of the send routes are in "Spark sends" below.
 **Guard order:** the spark family first (403 `WalletFamilyDisabled` while it is off, before the token check and any
 lookup), then the session (401 without a valid session), then body and parameter validation (400), then the route.
 
-| Route                                             | Does                                                                                                     |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `POST /v1/wallet/spark/identity-challenge`        | a challenge for `identityPublicKey` and `purpose` (`address` or `session`), valid 120 s, single use      |
-| `PUT /v1/wallet/spark/session`                    | starts the device session for the identity of the account's Spark address, with `challenge`, `signature` |
-| `DELETE /v1/wallet/spark/session`                 | ends the session (204)                                                                                   |
-| `GET /v1/wallet/spark/state`                      | session (live or not), wallet status, balance, sync time                                                 |
-| `GET /v1/wallet/spark/sign-requests`              | the pending sign requests; `waitSeconds` 0–25 waits on the database; every call marks the session seen   |
-| `POST /v1/wallet/spark/sign-requests/:id/answer`  | stores the device's answer (204)                                                                         |
-| `POST /v1/wallet/spark/sign-requests/:id/refusal` | stores the device's refusal, a short code only (204)                                                     |
-| `GET /v1/wallet/spark/payments`                   | the payment history, `offset` 0–10000, `limit` 1–100                                                     |
-| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                           |
-| `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                       |
-| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice), amount in sats or fiat, with a request id |
-| `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs                                   |
-| `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package                                           |
-| `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only                                       |
-| `POST /v1/wallet/spark/send/:id/renew`            | sends a prepared send the device has not signed back to be prepared again                                |
-| `GET /v1/wallet/spark/sends`                      | the sends that are not final, and those that became final in the last 24 hours                           |
+| Route                                             | Does                                                                                                                       |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/wallet/spark/identity-challenge`        | a challenge for `identityPublicKey` and `purpose` (`address` or `session`), valid 120 s, single use                        |
+| `PUT /v1/wallet/spark/session`                    | starts the device session for the identity of the account's Spark address, with `challenge`, `signature`                   |
+| `DELETE /v1/wallet/spark/session`                 | ends the session (204)                                                                                                     |
+| `GET /v1/wallet/spark/state`                      | session (live or not), wallet status, balance, sync time                                                                   |
+| `GET /v1/wallet/spark/sign-requests`              | the pending sign requests; `waitSeconds` 0–25 waits on the database; every call marks the session seen                     |
+| `POST /v1/wallet/spark/sign-requests/:id/answer`  | stores the device's answer (204)                                                                                           |
+| `POST /v1/wallet/spark/sign-requests/:id/refusal` | stores the device's refusal, a short code only (204)                                                                       |
+| `GET /v1/wallet/spark/payments`                   | the payment history, `offset` 0–10000, `limit` 1–100                                                                       |
+| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                                             |
+| `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                                         |
+| `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice), amount in sats or fiat, with a request id                   |
+| `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs                                                     |
+| `POST /v1/wallet/spark/send/:id/signature`        | stores the device's signature of a prepared, unexpired package                                                             |
+| `POST /v1/wallet/spark/send/:id/refusal`          | closes a prepared send the device will not sign, a short code only: `refused`, or `failed` for the code `answer-too-large` |
+| `POST /v1/wallet/spark/send/:id/renew`            | sends a prepared send the device has not signed back to be prepared again                                                  |
+| `GET /v1/wallet/spark/sends`                      | the sends that are not final, and those that became final in the last 24 hours                                             |
 
 Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, and validation errors:
 
@@ -392,7 +392,7 @@ Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, 
 | `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                                |
 | `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step     |
 | `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                        |
-| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 64 KB, or not JSON                                    |
+| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 512 KiB as serialized JSON, or not JSON               |
 | `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                          |
 | `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice             |
 | `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                     |
@@ -402,6 +402,18 @@ Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, 
 | `SparkInvoiceExpired`         | 410    | the invoice of a new send, or of a send to renew, has expired                               |
 | `SparkRequestIdConflict`      | 409    | `clientRequestId` belongs to a send of the account with another destination or amount       |
 | `PricesNotSynced`             | 503    | `amountFiat` without a price of the last 60 seconds for its currency (the code of "Prices") |
+
+The limit of an answer and of a signature is 512 KiB (524,288 bytes) of the value as this service serializes it again
+(compact JSON, UTF-8), `SPARK_LIMITS.maxAnswerBytes`. An answer grows with the number of leaves it covers: the answer
+to `prepareClaim` for a swap of 14 leaves was 74,664 bytes, and under the former limit of 64 KiB every retry was
+refused, so the send never ended. The request body adds only its field name (`{"answer":…}`, 11 bytes; `{"signature":…}`,
+14 bytes), so the largest accepted answer arrives in a body of 524,299 bytes, about half of the 1 MB (1,048,576 bytes)
+JSON body limit. A body over 1 MB is refused before the route with 413 `PayloadTooLarge`, whatever it holds. The sync service keeps the answers below it: it asks a device to sign for at most 48 leaves at once, and a send or
+a claim over more ends with the error code `leaf-limit` (a send, `failed`) or `claim-leaf-limit` (the wallet state)
+without a sign request ([docs/sync-service.md](docs/sync-service.md), Spark, "Leaf cap"). A device that gets this 413
+refuses the sign request with the code `answer-too-large`; it does not send the answer again. For the signature of
+a send it closes the send with `POST send/:id/refusal` and the same code. Both end the send the same way: `failed`
+with the error code `answer-too-large`. Every other code of `POST send/:id/refusal` ends the send `refused`.
 
 ### Spark sends
 

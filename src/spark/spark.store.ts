@@ -64,6 +64,13 @@ export type SignRequestRow = {
 
 export type SignRequestStatusRow = { status: string; expired: boolean };
 
+/**
+ * The code of a refusal for size: the device's answer or signature was not stored because it was too large (413
+ * `SparkAnswerTooLarge`). The device refuses the sign request, or closes the send, with it instead of sending the
+ * same bytes again; either way the send ends `failed` with this error code.
+ */
+export const SPARK_ANSWER_TOO_LARGE_CODE = 'answer-too-large';
+
 export type PaymentRow = {
   id: string;
   direction: string;
@@ -653,16 +660,21 @@ export class SparkStore {
   /**
    * Closes a prepared send the device will not sign (the user declined, or the package did not match what the user
    * confirmed) with the device's code, and notifies the sync service. Returns false when the send is not prepared.
+   * The send ends `refused`, with one exception: the code `answer-too-large` (`SPARK_ANSWER_TOO_LARGE_CODE`) ends it
+   * `failed`. With it the device closes a send whose signature this service did not store because it was too large
+   * (413 `SparkAnswerTooLarge`): nobody declined that payment, it could not be made, and a sign request the device
+   * refuses with the same code ends its send the same way (the sync service, `failed` with `answer-too-large`).
    */
   async refuseSend(accountId: string, id: string, code: string): Promise<boolean> {
     const rows = await this.db.query(
       `WITH refused AS (
-         UPDATE "spark_send_request" SET "status" = 'refused', "error_code" = $3, "updated_at" = now()
+         UPDATE "spark_send_request"
+         SET "status" = CASE WHEN $3 = $5 THEN 'failed' ELSE 'refused' END, "error_code" = $3, "updated_at" = now()
          WHERE "id" = $1 AND "wallet_account_id" = $2 AND "status" = 'prepared'
          RETURNING "id"
        )
        SELECT pg_notify($4, "id"::text) FROM refused`,
-      [id, accountId, code, SPARK_CHANNELS.send],
+      [id, accountId, code, SPARK_CHANNELS.send, SPARK_ANSWER_TOO_LARGE_CODE],
     );
     return rows.length > 0;
   }
