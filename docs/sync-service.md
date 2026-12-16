@@ -748,6 +748,22 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   package the device signed, claimed once. The request timeout (`SPARK_REQUEST_TIMEOUT_SECONDS`) of a send counts from
   when it last became `requested` (`requested_at`: its insert, or its renewal), so a renewed send has the whole
   timeout again. The migration gives `wallet_sync` no new right; it reads the new columns and writes none of them.
+- **Contract test of the sign contexts.** `npm run test:spark-contract` (`test/contract/spark-device.contract-spec.ts`)
+  runs the real device rule of `@dfx.swiss/wallet` and `@dfx.swiss/core` (the strict decoders, the builders of the
+  refunds and renewals and the sighash rule `SparkDeviceSession` calls) against the contexts this service builds, for
+  a send, a leaf swap, a claim and a renewal: built from the leaves as SDK `0.28.3` stores them (the SDK's refund and
+  renewal vectors) or receives them (the coordinator's answers of a real claim, `claim-leaves-live.json`), the device
+  builds exactly the hashes the SDK asks it to sign and signs; a context changed in one field, one byte or its form
+  is refused. It also checks that the proxy and the device agree on the swap cap and the minimal set, and that a
+  context reaches the device unchanged through the bridge. It needs a checkout of the packages repository with its
+  dependencies installed, named by `SPARK_DEVICE_PACKAGES` (no package is published for it), so it is no part of
+  `npm test` and no required check; run it by hand for every change of the sign contexts or of the device rule:
+
+  ```sh
+  git clone https://github.com/DFXswiss/packages.git ../packages && (cd ../packages && npm ci)
+  SPARK_DEVICE_PACKAGES=../packages npm run test:spark-contract
+  ```
+
 - **Wire format** of SDK values in the tables: a `Uint8Array` is `{"$bytes":"<hex>"}`, a `bigint` is
   `{"$bigint":"<decimal>"}` (`src/sync/spark/spark-codec.ts`; the device uses the same).
 
