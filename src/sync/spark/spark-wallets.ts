@@ -237,8 +237,11 @@ type Wallet = {
   identityPublicKey: string;
   state: 'opening' | 'open' | 'closing';
   sdk?: SdkInstance;
-  /** The proxy signers of the wallet's SDK instance; the sync service asks them itself only for a leaf swap. */
-  signers?: { spark: SdkSignerObject };
+  /**
+   * The proxy signers of the wallet's SDK instance; the sync service asks them itself only for a leaf swap, and names
+   * the leaves of a package it publishes (`namePackage`).
+   */
+  signers?: { spark: SdkSignerObject; namePackage?: (leafIds: readonly string[]) => void };
   job: SignJob;
   /**
    * The named refusal (`NAMED_REFUSALS`) of a signer call during the work that runs now, or null: the SDK passes a
@@ -829,7 +832,7 @@ export class SparkWallets {
           }
           // Dropped only once the publish attempt has run to its end; one that threw before (a database error
           // while claiming) keeps the package held, so the next run tries again while the package is pending.
-          return this.publish(request, sdk).then(() => {
+          return this.publish(wallet, request, sdk).then(() => {
             wallet.packages.delete(request.id);
           });
         },
@@ -1110,9 +1113,10 @@ export class SparkWallets {
    * Publishes a signed package exactly once: the send is claimed (`publishing`) first. A package that cannot even be
    * decoded fails before the claim. Once claimed, any error leaves the outcome `unknown`: the SDK's error text does not
    * tell reliably whether the package reached the operators, so the next syncs settle it from the wallet's payments. A
-   * claimed send is never published again.
+   * claimed send is never published again. The leaves of the package are named to the proxy signers first: the SDK
+   * signs their refunds when it publishes, and that `signFrost` is the package the device signed, no renewal.
    */
-  private async publish(request: SendRequest, sdk: SdkInstance): Promise<void> {
+  private async publish(wallet: Wallet, request: SendRequest, sdk: SdkInstance): Promise<void> {
     let signedPackage: { unsigned: SdkUnsignedPackage; signature: unknown };
     try {
       signedPackage = {
@@ -1125,6 +1129,10 @@ export class SparkWallets {
     }
     if (!(await this.deps.store.claimPublish(request.id))) {
       return;
+    }
+    const packageLeaves = transferLeafIds(signedPackage.unsigned.prepareTransfer);
+    if (packageLeaves) {
+      wallet.signers?.namePackage?.(packageLeaves);
     }
     let result: Awaited<ReturnType<SdkInstance['publishSignedTransferPackage']>>;
     try {

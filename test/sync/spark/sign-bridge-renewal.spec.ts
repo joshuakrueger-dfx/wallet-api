@@ -155,6 +155,37 @@ describe('the renewal context of a signFrost', () => {
     expect(frostContexts()).toEqual([renewalOf(['a'])]);
   });
 
+  it('hands none with the refunds of a package the device signed, named before its publish, and one with others', async () => {
+    const bridge = { call: jest.fn(async () => ({ shares: [] })) };
+    const current = { job: SEND };
+    const contextOf = jest.fn(async (_purpose: string, ids: readonly string[]) => renewalOf(ids) as never);
+    const signers = proxySigners(
+      bridge as unknown as SignBridge,
+      ACCOUNT,
+      IDENTITY,
+      () => current.job,
+      () => undefined,
+      contextOf,
+    );
+    const frost = signers.spark.signFrost as (...rest: unknown[]) => Promise<unknown>;
+    // The publish of a signed package: no `prepareTransfer` of this job, the device signed that request as the package.
+    signers.namePackage(['a', 'b']);
+    await frost([frostJob('a'), frostJob('b')]);
+    // A leaf no call and no package of the job named is renewed as before.
+    await frost([frostJob('c')]);
+    // Another job starts with no leaves named: the names of a package hold only in the job that publishes it.
+    current.job = { job: 'send', jobRef: 's2' };
+    await frost([frostJob('a')]);
+    const contexts = bridge.call.mock.calls.map((entry) =>
+      (entry as unknown[]).length > 5 ? (entry as unknown[])[5] : 'none',
+    );
+    expect(contexts).toEqual(['none', renewalOf(['c']), renewalOf(['a'])]);
+    expect(contextOf.mock.calls.map(([purpose, ids]) => [purpose, ids])).toEqual([
+      ['renew', ['c']],
+      ['renew', ['a']],
+    ]);
+  });
+
   it('starts every job with no leaves named', async () => {
     const { call, current, frostContexts } = setup();
     expect(await call('prepareClaim', claimRequest(['a']))).toBe('forwarded');

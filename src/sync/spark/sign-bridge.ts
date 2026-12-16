@@ -579,7 +579,7 @@ export function proxySigners(
   // that renews leaves (docs/spark-spike.md, 6.6; `renew-context` without one). Without a source the calls go out as
   // they are.
   contextOf?: SignContextSource,
-): { breez: SdkSignerObject; spark: SdkSignerObject } {
+): { breez: SdkSignerObject; spark: SdkSignerObject; namePackage: (leafIds: readonly string[]) => void } {
   const leafKeys = new Map<unknown, unknown>();
   // The claim signing payload each of this wallet's transfers may still have signed, by transfer id: the message the
   // proxy built itself from the newest `prepareClaim` request of that transfer and the device's answer to it, with the
@@ -795,5 +795,13 @@ export function proxySigners(
       return bridge.call(accountId, job(), 'breez', method, args);
     };
   }
-  return { breez, spark };
+  // The leaves of a package the device signed (`publishSignedTransferPackage`): the SDK signs their refunds with
+  // `signFrost` when it publishes the package, without a `prepareTransfer` call of the job, because the device signed
+  // that request as the package itself. Named in the current job, such a `signFrost` is the refunds of the package and
+  // no renewal: it carries no renewal context, and the device judges it against the package it signed.
+  const namePackage = (leafIds: readonly string[]): void => {
+    const ids = namedIn(job());
+    leafIds.forEach((id) => ids.add(id));
+  };
+  return { breez, spark, namePackage };
 }

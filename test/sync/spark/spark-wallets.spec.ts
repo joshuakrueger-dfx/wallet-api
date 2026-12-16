@@ -2399,6 +2399,33 @@ describe('SparkWallets jobs', () => {
     expect(store.upsertPayments).toHaveBeenCalledTimes(2);
   });
 
+  it('names the leaves of a signed package before it publishes it: their refunds go to the device as no renewal', async () => {
+    const { wallets, store, sdk, bridge } = await opened();
+    const unsigned = { type: 'transfer', prepareTransfer: { transferId: 't1', leaves: [requestLeaf('leaf-a')] } };
+    store.openSends.mockResolvedValue([{ ...signed('s1'), package: unsigned }]);
+    // The SDK signs the refunds of the package's leaves while it publishes it, as SDK 0.28.3 does.
+    sdk.publishSignedTransferPackage.mockImplementationOnce(async () => {
+      await (sdk.signers?.spark.signFrost as (...args: unknown[]) => Promise<unknown>)([
+        {
+          derivation: { type: 'signingLeaf', leafId: { id: 'leaf-a' } },
+          sighash: [1],
+          verifyingKey: [2],
+          operatorCommitments: [],
+          adaptorV2: false,
+        },
+      ]);
+      return { type: 'paymentSent', payment: payment({ id: 'sent' }) };
+    });
+    await wallets.requests();
+    await wallets.idle();
+    const frost = bridge.call.mock.calls.filter((call) => call[3] === 'signFrost');
+    expect(frost).toHaveLength(1);
+    // Five arguments: no sign context, so the device judges the call against the package it signed.
+    expect(frost[0]).toHaveLength(5);
+    expect(frost[0][1]).toEqual({ job: 'send', jobRef: 's1' });
+    expect(store.publishedSend).toHaveBeenCalledWith('s1', 'sent');
+  });
+
   it('prepares a renewed send again and publishes only the package the device signed after the renewal', async () => {
     const { wallets, store, sdk } = await opened();
     const unsigned = (transferId: string) => ({
