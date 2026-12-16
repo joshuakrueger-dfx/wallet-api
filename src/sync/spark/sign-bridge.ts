@@ -237,6 +237,13 @@ export const LEAF_LIMIT_REFUSAL = 'leaf-limit';
  */
 export const ANSWER_TOO_LARGE_REFUSAL = SPARK_ANSWER_TOO_LARGE_CODE;
 
+/**
+ * How many transfers of one wallet whose claim answer was too large (413) are remembered; the oldest is dropped first.
+ * A claim of such a transfer is refused by the proxy itself (`answer-too-large`) for as long as it is remembered, so
+ * the device does not sign the same claim again at every sync only to have its answer refused again.
+ */
+export const MAX_TOO_LARGE_CLAIMS = 64;
+
 /** The signer calls whose request names the leaves it covers (`leaves` of the first argument). */
 const LEAF_METHODS = new Set<string>(['prepareClaim', 'prepareTransfer']);
 
@@ -557,6 +564,9 @@ export function proxySigners(
   // proxy built itself from the newest `prepareClaim` request of that transfer and the device's answer to it, with the
   // job that prepared it. A transfer has at most one; it is forwarded once (`takeClaim`).
   const openClaims = new Map<string, OpenClaim>();
+  // The transfers whose claim the device refused because wallet-api did not take its answer (413), oldest first
+  // (`MAX_TOO_LARGE_CLAIMS`): for the life of this wallet's instance none of them is put to the device again.
+  const tooLargeClaims = new Set<string>();
   // True, and the message is used up, only when `message` is byte for byte the open payload of a transfer and `current`
   // is the job that prepared that claim. Anything else changes nothing: no other message uses a payload up.
   const takeClaim = (message: Buffer, current: SignJob): boolean => {
@@ -650,6 +660,12 @@ export function proxySigners(
       if (typeof claimed === 'string') {
         // A claim that is prepared again starts over: the message of its earlier attempt is no longer signed.
         openClaims.delete(claimed);
+        // The device's answer to a claim of this transfer was too large to store (413): the same leaves give the same
+        // answer, so it is not signed again. The transfer stays pending at the operators.
+        if (tooLargeClaims.has(claimed)) {
+          onRefused({ method, code: ANSWER_TOO_LARGE_REFUSAL });
+          throw new SignRefusedError(ANSWER_TOO_LARGE_REFUSAL);
+        }
       }
       // The leaf cap: a claim or a transfer over more leaves than fit into an answer wallet-api stores is refused
       // here, before any sign request is written, so no device signs for an answer that cannot be stored.
@@ -674,6 +690,12 @@ export function proxySigners(
           : await bridge.call(accountId, current, 'spark', method, args);
       } catch (error) {
         if (error instanceof SignRefusedError) {
+          if (typeof claimed === 'string' && error.code === ANSWER_TOO_LARGE_REFUSAL) {
+            tooLargeClaims.add(claimed);
+            if (tooLargeClaims.size > MAX_TOO_LARGE_CLAIMS) {
+              tooLargeClaims.delete(tooLargeClaims.values().next().value as string);
+            }
+          }
           onRefused({ method, code: error.code });
         }
         throw error;

@@ -677,7 +677,11 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   pending at the operators and every later sync tries it again, without a sign request. A device whose answer
   wallet-api refused as too large (413 `SparkAnswerTooLarge`) refuses the sign request with the code
   `answer-too-large` instead of sending it again; that ends a send as `failed` with `answer-too-large` and a claim
-  with the wallet error code `claim-answer-too-large`. The next sync that claims clears the wallet's error code. The
+  with the wallet error code `claim-answer-too-large`. The proxy signer then remembers that transfer (the newest 64
+  per open wallet, `MAX_TOO_LARGE_CLAIMS`) and refuses its later claims itself, with the same code and without a sign
+  request: the same leaves give the same answer, so the device does not sign the same claim again at every sync. The
+  transfer stays pending at the operators; it is put to the device once more only after the wallet was opened anew.
+  The next sync that claims clears the wallet's error code. The
   SDK has no setting for the leaves of one swap or claim: the leaves of a claim are the sender's, and a swap takes the
   leaves the SDK selects. What it offers is to keep the wallet's leaves few: `optimizeLeaves` and
   `leafOptimizationConfig` (`multiplicity`) of its configuration, which this service does not call or set today.
