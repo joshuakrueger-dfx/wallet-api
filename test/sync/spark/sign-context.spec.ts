@@ -290,6 +290,13 @@ describe('leafContext', () => {
     expect(MAX_CONTEXT_LEAVES).toBe(MAX_SIGN_LEAVES);
   });
 
+  it('hands over a claim context for as many leaves as a sign request covers, and none for one more', () => {
+    const ids = Array.from({ length: MAX_CONTEXT_LEAVES + 1 }, (_, index) => `leaf-${index}`);
+    const entries = new Map<string, unknown>(ids.map((id) => [id, contextLeaf(id, 1)]));
+    expect(claimContext(ids.slice(0, MAX_CONTEXT_LEAVES), entries)?.leaves).toHaveLength(MAX_CONTEXT_LEAVES);
+    expect(claimContext(ids, entries)).toBeUndefined();
+  });
+
   // The device reads leaf ids of 1 to 128 characters only (`WALLET_SPARK_SIGN_MAX_ID_LENGTH`) and refuses a context
   // with a longer one as a whole: such a context is not handed over, so no device is asked in vain.
   it('hands over no context with a leaf id longer than the device reads, for its own leaves and for a claim', () => {
@@ -383,6 +390,7 @@ describe('the leaf swap the device answers', () => {
     ['equal leaves: the later ones go first', [500, 500, 500, 500], 1003, [0, 1, 2]],
     ['a single leaf below the total stays', [5], 1003, [0]],
     ['leaves worth exactly the total stay', [1000, 3], 1003, [0, 1]],
+    ['a leaf whose drop leaves exactly the total goes', [500, 3, 500], 1000, [0, 2]],
   ])('keeps a set without a leaf the total does not need: %s', (_label, values, total, kept) => {
     expect(minimalSwapLeaves(values, total)).toEqual(kept);
     // What is kept is a swap the device answers, whenever the leaves reach the total at all.

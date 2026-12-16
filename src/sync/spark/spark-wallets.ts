@@ -34,7 +34,6 @@ import {
   minimalSwapLeaves,
   parentNodeId,
   renewContext,
-  renewKind,
   signLeaf,
   swapRefusal,
   transferLeafIds,
@@ -936,11 +935,10 @@ export class SparkWallets {
       return undefined;
     }
     const nodes = await store.nodes(identityPublicKey, leafIds);
+    // The parent of every leaf that names one; `renewContext` takes it only for the kinds that build on it.
     const needParents = leafIds.flatMap((leafId) => {
-      const node = nodes.get(leafId);
-      const parentId = parentNodeId(node);
-      const kind = renewKind(node);
-      return parentId && (kind === 'refund' || kind === 'node') ? [{ leafId, parentId }] : [];
+      const parentId = parentNodeId(nodes.get(leafId));
+      return parentId ? [{ leafId, parentId }] : [];
     });
     const parents = needParents.length > 0 ? await store.parents(identityPublicKey, needParents) : new Map();
     return renewContext(leafIds, nodes, parents);
@@ -1073,11 +1071,12 @@ export class SparkWallets {
           outcome = await sdk.publishSignedTransferPackage({
             signedPackage: { unsigned: plan.unsigned, signature: { type: 'transfer', signed } },
           });
-        } catch (error) {
+        } catch {
           // The signed swap went to the SDK, and its error does not tell whether the leaves reached the service
           // provider: the outcome is unknown. The send ends as a swap that did not run to its end (what it moved comes
-          // back with a later sync), unless a named refusal of a signer call of the swap (its claim) says more.
-          throw wallet.refusal ? error : new SendEndError(SWAP_INTERRUPTED_CODE);
+          // back with a later sync); a named refusal of a signer call of the swap (its claim) still names the end
+          // (`wallet.refusal`, below).
+          throw new SendEndError(SWAP_INTERRUPTED_CODE);
         }
         if (outcome.type !== 'swapCompleted') {
           throw new UnsupportedPackageError();

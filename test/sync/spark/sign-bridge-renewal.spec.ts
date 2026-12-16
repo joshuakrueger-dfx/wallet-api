@@ -146,6 +146,15 @@ describe('the renewal context of a signFrost', () => {
     expect(frostContexts()).toEqual(['none']);
   });
 
+  it('starts every send with no leaves named, also after another send', async () => {
+    const { call, current, frostContexts } = setup();
+    current.job = SEND;
+    expect(await call('prepareTransfer', { transferId: 'swap', leaves: [requestLeaf('a')] })).toBe('forwarded');
+    current.job = { job: 'send', jobRef: 's2' };
+    expect(await call('signFrost', [frostJob('a')])).toBe('forwarded');
+    expect(frostContexts()).toEqual([renewalOf(['a'])]);
+  });
+
   it('starts every job with no leaves named', async () => {
     const { call, current, frostContexts } = setup();
     expect(await call('prepareClaim', claimRequest(['a']))).toBe('forwarded');
