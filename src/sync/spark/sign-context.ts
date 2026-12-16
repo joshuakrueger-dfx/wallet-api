@@ -15,6 +15,12 @@ import type { Queryable } from '../database';
 
 export type SignPurpose = 'send' | 'swap' | 'claim';
 
+/** The longest leaf id the device's decoder reads (`WALLET_SPARK_SIGN_MAX_ID_LENGTH`); a UUID has 36 characters. */
+export const MAX_LEAF_ID_LENGTH = 128;
+
+const isLeafId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= MAX_LEAF_ID_LENGTH;
+
 /** One leaf of a context, field for field what the device's decoder reads; hex is lower case. */
 export type SignLeaf = {
   leafId: string;
@@ -174,7 +180,7 @@ function firstOutputValue(tx: unknown): number | undefined {
  * sequence to count from). The id must be the one asked for: a row is never handed over under another leaf's name.
  */
 export function signLeaf(leafId: string, node: unknown): { leaf: SignLeaf; value: number } | undefined {
-  if (!isRecord(node) || node.id !== leafId) {
+  if (!isLeafId(leafId) || !isRecord(node) || node.id !== leafId) {
     return undefined;
   }
   const nodeTx = rawTransaction(node.node_tx);
@@ -237,7 +243,7 @@ const isTxHex = (value: unknown) =>
 
 /** True for an entry in exactly the form of `SignLeaf` for the leaf `leafId`: its fields, their forms, nothing else. */
 function isSignLeaf(leafId: string, leaf: unknown): leaf is SignLeaf {
-  if (!isRecord(leaf) || leaf.leafId !== leafId) {
+  if (!isLeafId(leafId) || !isRecord(leaf) || leaf.leafId !== leafId) {
     return false;
   }
   const { nodeTx, directTx, refundSequence, verifyingKey, ...rest } = leaf;

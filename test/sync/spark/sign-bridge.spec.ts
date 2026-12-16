@@ -7,6 +7,8 @@ import {
   LNURL_MESSAGE_REFUSAL,
   LOGIN_METHOD,
   MAX_OPEN_CLAIM_PAYLOADS,
+  NEVER_SIGNED_METHODS,
+  NEVER_SIGNED_REFUSAL,
   NOT_BYTES_REFUSAL,
   NOT_PATH_REFUSAL,
   NOT_PLAIN_REFUSAL,
@@ -205,9 +207,14 @@ describe('proxy signers', () => {
       }
       return ['a', 1];
     };
-    // signMessage is forwarded only as the signing payload of a prepared claim (below).
+    // signMessage is forwarded only as the signing payload of a prepared claim (below), and the calls the device never
+    // signs are not forwarded at all (below).
     for (const method of SPARK_SIGNER_METHODS.filter(
-      (name) => name !== 'getPublicKeyForLeaf' && name !== LOGIN_METHOD && name !== 'signMessage',
+      (name) =>
+        name !== 'getPublicKeyForLeaf' &&
+        name !== LOGIN_METHOD &&
+        name !== 'signMessage' &&
+        !NEVER_SIGNED_METHODS.has(name),
     )) {
       await (signers.spark[method] as (...args: unknown[]) => Promise<unknown>)(...argsOf(method));
       expect(bridge.call).toHaveBeenLastCalledWith(ACCOUNT, current.job, 'spark', method, argsOf(method));
@@ -483,7 +490,7 @@ describe('proxy signers', () => {
     expect(db.calls).toEqual([]);
   });
 
-  it('still forwards an operator challenge, a user statement and the other calls as sign requests', async () => {
+  it('still forwards an operator challenge and the other calls as sign requests, and a user statement to no device', async () => {
     const { signers, inserts } = setupWithStore();
     // An operator challenge is a protobuf message with a random nonce: also as valid UTF-8 its field tags are control
     // characters, which no form from before v2 holds.
@@ -494,16 +501,16 @@ describe('proxy signers', () => {
     expect(inserts()[0].params.slice(0, 5)).toEqual([ACCOUNT, 'session', null, 'spark', LOGIN_METHOD]);
     expect(decodeSparkValue(JSON.parse(inserts()[0].params[5] as string))).toEqual({ args: [challenge] });
 
+    // A statement that is neither a proof nor an LNURL message passes those checks, and is then refused as a call the
+    // device never signs: no sign request either.
     const statements = ['claim deposit', 'alice bob-1', 'transfer:alice', 'unregister:-x', 'not breez-lnurl:v2'];
-    let expected = 1;
+    const expected = 1;
     for (const method of STATEMENT_METHODS) {
       for (const text of statements) {
         const start = signers.spark[method] as (request: unknown) => Promise<unknown>;
-        await expect(start({ index: 0, userStatement: new TextEncoder().encode(text) })).resolves.toEqual({
-          bytes: [9],
-        });
-        expect(inserts()).toHaveLength(++expected);
-        expect(inserts()[expected - 1].params.slice(0, 5)).toEqual([ACCOUNT, 'receive', 'r7', 'spark', method]);
+        const refusal = await refusalOf(start({ index: 0, userStatement: new TextEncoder().encode(text) }));
+        expect([method, text, (refusal as SignRefusedError).code]).toEqual([method, text, NEVER_SIGNED_REFUSAL]);
+        expect(inserts()).toHaveLength(expected);
       }
     }
     // Bytes that are no valid UTF-8 are no text of the forms from before v2, and no login challenge either.
@@ -599,7 +606,6 @@ describe('proxy signers', () => {
       [LOGIN_METHOD, [challenge]],
       [LOGIN_METHOD, [[...challenge]]],
       [LOGIN_METHOD, [Buffer.from(challenge)]],
-      ['prepareStaticDepositClaim', [{ index: 0, userStatement: [1, 2] }]],
       ['signFrost', [[{ message: new Uint8Array([1]), keyPackage: { ids: [1, 2] } }]]],
       ['prepareTransfer', [{ leaves: [{ id: 'leaf-1' }], extra: sparse }]],
     ];
@@ -609,7 +615,7 @@ describe('proxy signers', () => {
       });
     }
     expect(bridge.call).toHaveBeenCalledTimes(forwarded.length);
-    expect((bridge.call.mock.calls[5] as unknown[])[4]).toEqual([
+    expect((bridge.call.mock.calls[4] as unknown[])[4]).toEqual([
       { leaves: [{ id: 'leaf-1' }], extra: [1, undefined, 3] },
     ]);
     await expect(
@@ -730,14 +736,9 @@ describe('proxy signers', () => {
         expect((refusal as SignRefusedError).code).toBe(LOGIN_CHALLENGE_REFUSAL);
         expect(stored).toHaveLength(before);
       } else {
-        expect(refusal).toBeUndefined();
-        // Neutralised: the request carries the bytes at the indices, which the proxy checked.
-        const [args] = Object.values(decodeSparkValue(JSON.parse(stored[stored.length - 1])) as object) as unknown[][];
-        const bytes =
-          method === 'signMessage' || method === LOGIN_METHOD
-            ? args[0]
-            : (args[0] as { userStatement: unknown }).userStatement;
-        expect([...(bytes as Iterable<number>)]).toEqual(benign);
+        // Neutralised as the others, then refused as a call the device never signs.
+        expect((refusal as SignRefusedError).code).toBe(NEVER_SIGNED_REFUSAL);
+        expect(stored).toHaveLength(before);
       }
       outcomes.push(`${method}: ${label}`);
     };
@@ -775,7 +776,13 @@ describe('proxy signers', () => {
       }
       return value !== null && typeof value === 'object' && Object.values(value).some(carriesTitle);
     };
-    expect(stored.length).toBeGreaterThan(0);
+    // None of these calls became a sign request; a sign request of any other call carries no proof title either.
+    expect(stored).toEqual([]);
+    await (signers.spark.prepareTransfer as (value: unknown) => Promise<unknown>)({
+      leaves: [],
+      extra: bytesShapes.map(([, shape, refused]) => (refused ? [] : shape())),
+    });
+    expect(stored).toHaveLength(1);
     expect(stored.filter((request) => carriesTitle(decodeSparkValue(JSON.parse(request))))).toEqual([]);
   });
 
@@ -861,19 +868,14 @@ describe('proxy signers', () => {
     expect(outcomes).toEqual(calls.map(([label]) => [label, IDENTITY_PROOF_REFUSAL]));
     expect(bridge.call).not.toHaveBeenCalled();
 
-    // An operator challenge and a statement without the title still go to the device.
+    // An operator challenge still goes to the device; a statement without the title is refused as a call the device
+    // never signs.
     const challenge = operatorLoginChallenge(IDENTITY);
     await expect(login(challenge)).resolves.toEqual({ bytes: [9] });
     expect(bridge.call).toHaveBeenLastCalledWith(ACCOUNT, SESSION_JOB, 'spark', LOGIN_METHOD, [challenge]);
     const statement = { index: 1, userStatement: new TextEncoder().encode('claim deposit') };
-    await expect(claim(statement)).resolves.toEqual({ bytes: [9] });
-    expect(bridge.call).toHaveBeenLastCalledWith(
-      ACCOUNT,
-      { job: 'receive', jobRef: 'r7' },
-      'spark',
-      'prepareStaticDepositClaim',
-      [statement],
-    );
+    expect(((await refusalOf(claim(statement))) as SignRefusedError).code).toBe(NEVER_SIGNED_REFUSAL);
+    expect(bridge.call).toHaveBeenCalledTimes(1);
   });
 
   // startStaticDepositRefund and startWatchtowerExitRecovery sign their userStatement with the identity key, ECDSA over
@@ -897,12 +899,10 @@ describe('proxy signers', () => {
         expect((refusal as SignRefusedError).code).toBe(IDENTITY_PROOF_REFUSAL);
       }
       expect(bridge.call).not.toHaveBeenCalled();
-      // A statement without the title still goes to the device.
+      // A statement without the title passes this check and is refused as a call the device never signs.
       const request = { index: 2, leafId: { id: 'leaf-2' }, userStatement: new TextEncoder().encode('refund') };
-      await expect(start(request)).resolves.toEqual({ bytes: [9] });
-      expect(bridge.call).toHaveBeenLastCalledWith(ACCOUNT, { job: 'receive', jobRef: 'r7' }, 'spark', method, [
-        request,
-      ]);
+      expect(((await refusalOf(start(request))) as SignRefusedError).code).toBe(NEVER_SIGNED_REFUSAL);
+      expect(bridge.call).not.toHaveBeenCalled();
     },
   );
 

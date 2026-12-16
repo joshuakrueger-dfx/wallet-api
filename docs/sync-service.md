@@ -658,7 +658,9 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   challenge of an operator or the SSP issued to the wallet's identity now (`login-challenge.ts`). A `signMessage` is forwarded
   only as the signing payload of a claim package the device just prepared, once per claim and in the job that
   prepared it (SDK `0.28.3` ends every claim with it; `claim-payload.ts`), and a message of an LNURL server is refused on every call that could sign it, both without a row
-  ([spark-spike.md](spark-spike.md), section 6.2). The identity public key comes
+  ([spark-spike.md](spark-spike.md), section 6.2). The calls the device never signs, in any job (the static deposit
+  and watchtower calls, `prepareTokenTransaction`, `signSparkInvoice` and `signLeafRefundSpend`; `NEVER_SIGNED_METHODS`),
+  are refused here with the code `never-signed`, without a row. The identity public key comes
   from the session, leaf public keys are cached; nothing else is signed here. `supportsAdaptorV2` answers `false`, so
   no FROST job carries the flag `adaptorV2`, which the device signer (SDK `0.28.3`) refuses. The operator login waits at most
   `SPARK_LOGIN_SIGN_TIMEOUT_SECONDS` (operators refuse after one minute), every other call `SPARK_SIGN_TIMEOUT_SECONDS`.

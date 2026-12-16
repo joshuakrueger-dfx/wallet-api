@@ -5,6 +5,7 @@ import {
   PostgresLeafStore,
   SIGN_CONTEXT_REFUSAL,
   SWAP_MAX_SATS,
+  claimContext,
   claimLeafIds,
   leafContext,
   minimalSwapLeaves,
@@ -287,6 +288,26 @@ describe('leafContext', () => {
     expect(leafContext('send', ids, many)).toBeUndefined();
     expect(MAX_CONTEXT_LEAVES).toBe(48);
     expect(MAX_CONTEXT_LEAVES).toBe(MAX_SIGN_LEAVES);
+  });
+
+  // The device reads leaf ids of 1 to 128 characters only (`WALLET_SPARK_SIGN_MAX_ID_LENGTH`) and refuses a context
+  // with a longer one as a whole: such a context is not handed over, so no device is asked in vain.
+  it('hands over no context with a leaf id longer than the device reads, for its own leaves and for a claim', () => {
+    const longest = 'l'.repeat(128);
+    const tooLong = 'l'.repeat(129);
+    const stored = new Map<string, unknown>([
+      [longest, storedNode(longest, 5)],
+      [tooLong, storedNode(tooLong, 5)],
+    ]);
+    expect(leafContext('send', [longest], stored)?.context.leaves).toEqual([contextLeaf(longest, 5)]);
+    expect(leafContext('send', [tooLong], stored)).toBeUndefined();
+    expect(signLeaf(tooLong, storedNode(tooLong, 5))).toBeUndefined();
+    const entries = new Map<string, unknown>([
+      [longest, contextLeaf(longest, 5)],
+      [tooLong, contextLeaf(tooLong, 5)],
+    ]);
+    expect(claimContext([longest], entries)).toEqual({ purpose: 'claim', leaves: [contextLeaf(longest, 5)] });
+    expect(claimContext([longest, tooLong], entries)).toBeUndefined();
   });
 
   it('hands over no context when one node is unreadable, also not for the other leaves', () => {

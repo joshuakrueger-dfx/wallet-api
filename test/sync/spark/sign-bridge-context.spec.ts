@@ -1,5 +1,6 @@
 import {
   MAX_SIGN_LEAVES,
+  NEVER_SIGNED_METHODS,
   SPARK_SIGNER_METHODS,
   SignBridge,
   SignContextSource,
@@ -122,7 +123,7 @@ describe('the sign context of a sign request', () => {
   it('asks for a context for no other signer call, and forwards those without one', async () => {
     const { bridge, call, contextOf } = setup(async () => undefined);
     const others = SPARK_SIGNER_METHODS.filter(
-      (name) => !['prepareTransfer', 'prepareClaim', 'signMessage'].includes(name),
+      (name) => !['prepareTransfer', 'prepareClaim', 'signMessage'].includes(name) && !NEVER_SIGNED_METHODS.has(name),
     );
     for (const method of others) {
       const args =

@@ -4,6 +4,7 @@ import {
   ANSWER_TOO_LARGE_REFUSAL,
   LEAF_LIMIT_REFUSAL,
   MAX_SIGN_LEAVES,
+  NEVER_SIGNED_METHODS,
   SIGN_ANSWER_BYTES_PER_LEAF,
   SPARK_SIGNER_METHODS,
   SignBridge,
@@ -107,7 +108,8 @@ describe('the leaf cap of the proxy signer', () => {
 
   it('caps no other signer call, whatever its request names', async () => {
     const others = SPARK_SIGNER_METHODS.filter(
-      (name) => !CAPPED.includes(name as (typeof CAPPED)[number]) && name !== 'signMessage',
+      (name) =>
+        !CAPPED.includes(name as (typeof CAPPED)[number]) && name !== 'signMessage' && !NEVER_SIGNED_METHODS.has(name),
     );
     const { bridge, call, code } = setup();
     for (const method of others) {

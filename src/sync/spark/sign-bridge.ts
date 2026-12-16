@@ -260,6 +260,30 @@ export type SignContextSource = (
   request: unknown,
 ) => Promise<SignContext | undefined>;
 
+/**
+ * The Spark signer calls the device never signs, in any job (`NEVER` of the sign policy of `@dfx.swiss/wallet`): the
+ * static deposit and watchtower calls and `prepareTokenTransaction`, which no flow of this service starts;
+ * `signSparkInvoice`, a BIP340 signature of the identity key over a hash the request brings, which the device cannot
+ * tell from the authorization of a token transaction; and `signLeafRefundSpend`, a plain signature of a leaf key over
+ * 32 bytes of the request, which SDK 0.28.3 asks for only for the optional fee ladder of a refund. The proxy refuses
+ * them itself (`NEVER_SIGNED_REFUSAL`), without a sign request: the device would refuse each of them anyway.
+ */
+export const NEVER_SIGNED_METHODS: ReadonlySet<string> = new Set([
+  'getStaticDepositPublicKey',
+  'prepareStaticDeposit',
+  'prepareStaticDepositClaim',
+  'startStaticDepositRefund',
+  'signStaticDepositRefund',
+  'startWatchtowerExitRecovery',
+  'signWatchtowerExitRecovery',
+  'prepareTokenTransaction',
+  'signSparkInvoice',
+  'signLeafRefundSpend',
+]);
+
+/** The refusal code of a call of `NEVER_SIGNED_METHODS`. */
+export const NEVER_SIGNED_REFUSAL = 'never-signed';
+
 /** The refusal code of a request whose bytes carry the identity proof's title. */
 export const IDENTITY_PROOF_REFUSAL = 'identity-proof';
 
@@ -574,7 +598,8 @@ export function proxySigners(
   // value (`not-path`, fail closed). Of the other calls (SDK 0.28.3),
   // `prepareTransfer` signs with the identity key in that scheme only over payloads that cannot equal a proof text
   // (`IDENTITY_ECDSA_BYTES`); `signSparkInvoice` and `prepareTokenTransaction` sign with it only in Schnorr form, which
-  // no ECDSA proof accepts; all others sign with leaf, deposit or FROST keys. So no sign request the proxy writes asks
+  // no ECDSA proof accepts; all others sign with leaf, deposit or FROST keys. The calls the device never signs
+  // (`NEVER_SIGNED_METHODS`, among them `signSparkInvoice`) become no sign request at all. So no sign request the proxy writes asks
   // the device, signing what the request carries, for a signature that verifies as an identity proof; the device
   // applies the same refusals itself (docs/spark-spike.md, section 9).
   // The same five calls would also sign a message of an LNURL server (the scheme Breez's LNURL server verifies), which
@@ -600,6 +625,10 @@ export function proxySigners(
         if (isLnurlServerMessage(bytes)) {
           throw new SignRefusedError(LNURL_MESSAGE_REFUSAL);
         }
+      }
+      // After the checks above, so a proof text or an LNURL message keeps its own code on every call.
+      if (NEVER_SIGNED_METHODS.has(method)) {
+        throw new SignRefusedError(NEVER_SIGNED_REFUSAL);
       }
       // The operator login signs the bytes it is given with the identity key, so only a login challenge is forwarded:
       // one of the two messages SDK 0.28.3 signs there, in its one encoding, issued to this wallet's identity, with a
