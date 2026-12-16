@@ -708,7 +708,11 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   cannot be read, the claim is refused before a sign request is written, the wallet state carries
   `claim-sign-context`, and the next sync tries again. A call without a context to hand over is never written as a
   sign request (`sign-context`); a package whose leaves are not worth exactly amount plus fee is not stored
-  (`package-value`).
+  (`package-value`). A renewal of the wallet's own leaves (a `signFrost` without a `prepareTransfer` or `prepareClaim`
+  of its leaves in the job) travels with its renewal context (purpose `renew`: the stored leaf, the kind the SDK picks
+  for it, and for two kinds the node transaction of its stored parent from `brz_tree_ancestors`), only in a sync or a
+  send; without one it is refused before a sign request (`renew-context`, `renew-job`), and the SDK tries again with a
+  later sync ([spark-spike.md](spark-spike.md), section 6.6).
 - **Leaf swaps.** A wallet holds its sats in leaves of fixed values. When they do not add up to amount plus fee of a
   send, SDK `0.28.3` answers `buildUnsignedTransferPackage` with a `swap` package first: a transfer of leaves to the
   SSP, which sends leaves of the same value in the needed denominations back. The device signs such a swap only

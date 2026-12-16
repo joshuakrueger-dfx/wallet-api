@@ -25,12 +25,16 @@ import {
 import {
   LeafContext,
   LeafStore,
+  RenewContext,
   SIGN_CONTEXT_REFUSAL,
   SignContext,
   SignPurpose,
   claimContext,
   leafContext,
   minimalSwapLeaves,
+  parentNodeId,
+  renewContext,
+  renewKind,
   signLeaf,
   swapRefusal,
   transferLeafIds,
@@ -918,17 +922,45 @@ export class SparkWallets {
   }
 
   /**
+   * The renewal context of leaves the wallet holds, from the SDK's leaf store: each leaf's stored node and, for the
+   * kinds that build on it, its stored parent (`renewContext`). Undefined when there is no store, or a leaf or a parent
+   * it needs is not stored: a leaf the SDK renews before it stores it (right after a claim or a swap) is refused, kept
+   * by the SDK and renewed with a later sync, once it is stored.
+   */
+  private async renewalContext(
+    identityPublicKey: string,
+    leafIds: readonly string[],
+  ): Promise<RenewContext | undefined> {
+    const store = this.deps.leaves;
+    if (!store) {
+      return undefined;
+    }
+    const nodes = await store.nodes(identityPublicKey, leafIds);
+    const needParents = leafIds.flatMap((leafId) => {
+      const node = nodes.get(leafId);
+      const parentId = parentNodeId(node);
+      const kind = renewKind(node);
+      return parentId && (kind === 'refund' || kind === 'node') ? [{ leafId, parentId }] : [];
+    });
+    const parents = needParents.length > 0 ? await store.parents(identityPublicKey, needParents) : new Map();
+    return renewContext(leafIds, nodes, parents);
+  }
+
+  /**
    * The sign context of a signer call the proxy forwards: for a leaf swap from the wallet's own leaves, for a claim
-   * from the leaves of the pending transfer (`claimLeaves`).
+   * from the leaves of the pending transfer (`claimLeaves`), for a renewal from the wallet's own leaves and parents.
    */
   private async requestContext(
     identityPublicKey: string,
-    purpose: 'swap' | 'claim',
+    purpose: 'swap' | 'claim' | 'renew',
     leafIds: readonly string[],
     request: unknown,
-  ): Promise<SignContext | undefined> {
+  ): Promise<SignContext | RenewContext | undefined> {
     if (purpose === 'swap') {
       return (await this.ownContext(identityPublicKey, purpose, leafIds))?.context;
+    }
+    if (purpose === 'renew') {
+      return this.renewalContext(identityPublicKey, leafIds);
     }
     if (!this.claimSource) {
       return undefined;

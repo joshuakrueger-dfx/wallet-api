@@ -40,6 +40,46 @@ export function rawTx(value: number, sequence = 0): string {
   ].join('');
 }
 
+/**
+ * The stored form (the JSON of `bitcoin` 0.32's `Transaction`, as SDK 0.28.3 keeps it in `brz_tree_leaves.data`) of a
+ * raw transaction given as hex: the inverse of `rawTransaction`, written independently of it for the tests.
+ */
+export function storedFromRaw(hex: string) {
+  const bytes = Buffer.from(hex, 'hex');
+  let offset = 0;
+  const take = (length: number) => bytes.subarray(offset, (offset += length));
+  const compact = () => {
+    const first = take(1)[0];
+    return first === 0xfd ? take(2).readUInt16LE(0) : first;
+  };
+  const version = take(4).readInt32LE(0);
+  const segwit = bytes[offset] === 0 && bytes[offset + 1] === 1;
+  if (segwit) {
+    take(2);
+  }
+  const input = Array.from({ length: compact() }, () => {
+    const txid = Buffer.from(take(32)).reverse().toString('hex');
+    const vout = take(4).readUInt32LE(0);
+    const scriptSig = take(compact()).toString('hex');
+    return {
+      previous_output: `${txid}:${vout}`,
+      script_sig: scriptSig,
+      sequence: take(4).readUInt32LE(0),
+      witness: [] as string[],
+    };
+  });
+  const output = Array.from({ length: compact() }, () => {
+    const value = Number(take(8).readBigUInt64LE(0));
+    return { value, script_pubkey: take(compact()).toString('hex') };
+  });
+  if (segwit) {
+    for (const item of input) {
+      item.witness = Array.from({ length: compact() }, () => take(compact()).toString('hex'));
+    }
+  }
+  return { version, lock_time: take(4).readUInt32LE(0), input, output };
+}
+
 /** The sequence of the fixture leaves' refund transactions. */
 export const REFUND_SEQUENCE = 2000;
 
@@ -67,13 +107,33 @@ export function requestLeaf(id: string) {
   return { nodeId: { id }, newLeafId: { id: `${id}-new` }, signingKey: { derivedFrom: { id } } };
 }
 
-/** A leaf store over leaves and their values: `nodes` answers the stored node of every leaf it knows. */
-export function fakeLeaves(values: Map<string, number>) {
+/**
+ * A leaf store over leaves and their values: `nodes` answers the stored node of every leaf it knows, or the node of
+ * `stored` when it holds one for the leaf; `parents` the parents of `storedParents` by leaf id, when the parent id
+ * asked for is theirs.
+ */
+export function fakeLeaves(
+  values: Map<string, number>,
+  stored: Map<string, unknown> = new Map(),
+  storedParents: Map<string, unknown> = new Map(),
+) {
   return {
     nodes: jest.fn(
       async (_identity: string, leafIds: readonly string[]) =>
         new Map<string, unknown>(
-          leafIds.filter((id) => values.has(id)).map((id) => [id, storedNode(id, values.get(id) as number)]),
+          leafIds
+            .filter((id) => stored.has(id) || values.has(id))
+            .map((id) => [id, stored.get(id) ?? storedNode(id, values.get(id) as number)]),
+        ),
+    ),
+    parents: jest.fn(
+      async (_identity: string, leaves: readonly { leafId: string; parentId: string }[]) =>
+        new Map<string, unknown>(
+          leaves
+            .filter(
+              ({ leafId, parentId }) => (storedParents.get(leafId) as { id?: unknown } | undefined)?.id === parentId,
+            )
+            .map(({ leafId }) => [leafId, storedParents.get(leafId)]),
         ),
     ),
   };

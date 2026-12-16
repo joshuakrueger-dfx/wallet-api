@@ -5,7 +5,14 @@ import { SPARK_ANSWER_TOO_LARGE_CODE } from '../../spark/spark.store';
 import type { Queryable } from '../database';
 import { claimSigningPayload } from './claim-payload';
 import { loginChallengeRefusal } from './login-challenge';
-import { SIGN_CONTEXT_REFUSAL, SignContext, claimLeafIds, transferLeafIds } from './sign-context';
+import {
+  RenewContext,
+  SIGN_CONTEXT_REFUSAL,
+  SignContext,
+  claimLeafIds,
+  frostLeafIds,
+  transferLeafIds,
+} from './sign-context';
 import { decodeSparkValue, encodeSparkValue } from './spark-codec';
 import type { SdkSignerObject } from './sdk-port';
 
@@ -175,7 +182,7 @@ export class SignBridge {
     signer: 'spark' | 'breez',
     method: string,
     args: unknown[],
-    context?: SignContext,
+    context?: SignContext | RenewContext,
   ): Promise<unknown> {
     if (this.stopped) {
       throw new SignStoppedError();
@@ -259,13 +266,22 @@ export type SignRefusal = { method: string; code: string };
 /**
  * Answers the sign context of the leaves a signer call names, or undefined when there is none to hand over: for
  * `swap` the leaves a `prepareTransfer` gives to the service provider, for `claim` the leaves a `prepareClaim` brings
- * to the wallet. `request` is the first argument of the call.
+ * to the wallet, for `renew` the wallet's own leaves a `signFrost` renews. `request` is the first argument of the call.
  */
 export type SignContextSource = (
-  purpose: 'swap' | 'claim',
+  purpose: 'swap' | 'claim' | 'renew',
   leafIds: readonly string[],
   request: unknown,
-) => Promise<SignContext | undefined>;
+) => Promise<SignContext | RenewContext | undefined>;
+
+/** The refusal code of a renewal whose leaves have no renewal context to hand over (`renewContext`). */
+export const RENEW_CONTEXT_REFUSAL = 'renew-context';
+
+/** The refusal code of a renewal in a job the device signs none in (`RENEW_JOBS`). */
+export const RENEW_JOB_REFUSAL = 'renew-job';
+
+/** The jobs in which the device signs a renewal (`SPARK_CLAIM_JOBS` of `@dfx.swiss/wallet`): a sync, and a send. */
+export const RENEW_JOBS: ReadonlySet<SparkJob> = new Set<SparkJob>(['claim', 'send']);
 
 /**
  * The Spark signer calls the device never signs, in any job (`NEVER` of the sign policy of `@dfx.swiss/wallet`): the
@@ -430,8 +446,11 @@ export const MAX_CLAIM_MESSAGE_BYTES = SPARK_LIMITS.maxAnswerBytes;
  */
 export const CLAIM_JOBS: ReadonlySet<SparkJob> = new Set<SparkJob>(['claim', 'send']);
 
-/** The one message a wallet may still have signed for a claim: its bytes (hex) and the job that prepared the claim. */
-type OpenClaim = { payload: string; job: SignJob };
+/**
+ * The one message a wallet may still have signed for a claim: its bytes (hex), the job that prepared the claim, and
+ * the leaves the claim brings.
+ */
+type OpenClaim = { payload: string; job: SignJob; leafIds: readonly string[] };
 
 /** The prefix Breez reserves for the messages its LNURL server verifies (`breez-lnurl:v2`, then the action). */
 const LNURL_MESSAGE_PREFIX = Buffer.from('breez-lnurl:');
@@ -556,7 +575,9 @@ export function proxySigners(
   // The sign context of a `prepareTransfer` (a leaf swap) and of a `prepareClaim`: the device rebuilds the refunds of
   // their leaves from it and signs for none without it (docs/spark-spike.md, 6.3). With a source, such a call becomes
   // a sign request only together with its context; one whose leaves have none to hand over is refused here
-  // (`sign-context`), before a sign request is written. Without a source the calls go out as they are.
+  // (`sign-context`), before a sign request is written. The same source answers the renewal context of a `signFrost`
+  // that renews leaves (docs/spark-spike.md, 6.6; `renew-context` without one). Without a source the calls go out as
+  // they are.
   contextOf?: SignContextSource,
 ): { breez: SdkSignerObject; spark: SdkSignerObject } {
   const leafKeys = new Map<unknown, unknown>();
@@ -577,10 +598,24 @@ export function proxySigners(
           return false;
         }
         openClaims.delete(transferId);
+        // The claim is complete on the device's side: a `signFrost` for its leaves from now on is no refund of it.
+        open.leafIds.forEach((id) => named.ids.delete(id));
         return true;
       }
     }
     return false;
+  };
+  // The leaves the `prepareTransfer` and `prepareClaim` calls of the current job named, whose refunds the SDK signs
+  // with `signFrost` next (a claim's until its `signMessage`). A `signFrost` for none of them is a renewal of leaves
+  // the wallet holds (docs/spark-spike.md, 6.6); one for any of them is the refunds of that call and carries no
+  // context. Another job starts with no leaves named.
+  const named = { job: SESSION_JOB as SignJob, ids: new Set<string>() };
+  const namedIn = (current: SignJob): Set<string> => {
+    if (named.job.job !== current.job || named.job.jobRef !== current.jobRef) {
+      named.job = current;
+      named.ids = new Set();
+    }
+    return named.ids;
   };
   const jobOf = (method: string) => (method === LOGIN_METHOD ? SESSION_JOB : job());
   const spark: SdkSignerObject = {
@@ -673,14 +708,35 @@ export function proxySigners(
         onRefused({ method, code: LEAF_LIMIT_REFUSAL });
         throw new SignRefusedError(LEAF_LIMIT_REFUSAL);
       }
-      let context: SignContext | undefined;
-      if (contextOf && LEAF_METHODS.has(method)) {
+      let context: SignContext | RenewContext | undefined;
+      if (LEAF_METHODS.has(method)) {
         const claim = method === 'prepareClaim';
         const leafIds = claim ? claimLeafIds(args[0]) : transferLeafIds(args[0]);
-        context = leafIds && (await contextOf(claim ? 'claim' : 'swap', leafIds, args[0]));
+        // Named before the device is asked: the SDK signs their refunds next, also when this call is refused.
+        leafIds?.forEach((id) => namedIn(current).add(id));
+        if (contextOf) {
+          context = leafIds && (await contextOf(claim ? 'claim' : 'swap', leafIds, args[0]));
+          if (!context) {
+            onRefused({ method, code: SIGN_CONTEXT_REFUSAL });
+            throw new SignRefusedError(SIGN_CONTEXT_REFUSAL);
+          }
+        }
+      }
+      // A renewal (docs/spark-spike.md, 6.6): a `signFrost` whose jobs all name leaves, none of them named by a
+      // `prepareTransfer` or `prepareClaim` of this job. It travels with the renewal context of exactly its leaves,
+      // in the order the jobs name them, or not at all: the device signs a `signFrost` with a context only as a
+      // renewal it built itself, and one without as the refunds of a call of its job. Neither code names the end of a
+      // job: the SDK keeps a leaf it could not renew and tries again with a later sync.
+      const renewed = contextOf && method === 'signFrost' ? frostLeafIds(args[0]) : undefined;
+      if (renewed && !renewed.some((id) => namedIn(current).has(id))) {
+        if (!RENEW_JOBS.has(current.job)) {
+          onRefused({ method, code: RENEW_JOB_REFUSAL });
+          throw new SignRefusedError(RENEW_JOB_REFUSAL);
+        }
+        context = await (contextOf as SignContextSource)('renew', renewed, args[0]);
         if (!context) {
-          onRefused({ method, code: SIGN_CONTEXT_REFUSAL });
-          throw new SignRefusedError(SIGN_CONTEXT_REFUSAL);
+          onRefused({ method, code: RENEW_CONTEXT_REFUSAL });
+          throw new SignRefusedError(RENEW_CONTEXT_REFUSAL);
         }
       }
       let answer: unknown;
@@ -703,7 +759,11 @@ export function proxySigners(
       if (typeof claimed === 'string' && CLAIM_JOBS.has(current.job)) {
         const payload = claimSigningPayload(args[0], answer);
         if (payload && payload.length <= MAX_CLAIM_MESSAGE_BYTES) {
-          openClaims.set(claimed, { payload: payload.toString('hex'), job: current });
+          openClaims.set(claimed, {
+            payload: payload.toString('hex'),
+            job: current,
+            leafIds: claimLeafIds(args[0]) ?? [],
+          });
           if (openClaims.size > MAX_OPEN_CLAIM_PAYLOADS) {
             openClaims.delete(openClaims.keys().next().value as string);
           }

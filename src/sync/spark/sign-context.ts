@@ -357,10 +357,148 @@ export function minimalSwapLeaves(values: readonly number[], totalSats: number):
   return order.sort((a, b) => a - b);
 }
 
+// --- The renewal of a leaf ------------------------------------------------------------------------------------------
+// SDK 0.28.3 renews a leaf whose timelocks run low, or which came back from a failed Lightning payment
+// (`crates/spark/src/services/timelock_manager.rs`): one `signFrost` call over new node transactions and new refunds,
+// without a `prepareTransfer` or `prepareClaim`. The device signs it only for transactions it built itself from the
+// context of that `signFrost` request (`decodeWalletSparkRenewContext` of `@dfx.swiss/core`): per leaf the fields of
+// `SignLeaf`, the kind of the renewal, and for the two kinds that build on it the node transaction of the parent.
+
+/** The arm of the SDK's renewal (`RenewalArm::for_leaf`), by the name the device reads. */
+export type RenewKind = 'refund' | 'node' | 'zero' | 'decrement';
+
+/** One leaf of a renewal context: the fields of `SignLeaf`, the kind, and `parentNodeTx` for `refund` and `node`. */
+export type RenewLeaf = SignLeaf & { kind: RenewKind; parentNodeTx?: string };
+
+export type RenewContext = { purpose: 'renew'; leaves: RenewLeaf[] };
+
+/** A node transaction's timelock at or below which the SDK re-splits the leaf (`needs_node_tx_renewed`). */
+export const RENEW_NODE_TIMELOCK = 100;
+
+/** The refund timelock a returned leaf must be above for the decrement (`OPERATOR_RENEW_TIMELOCK_THRESHOLD`). */
+export const RENEW_DECREMENT_MIN_TIMELOCK = 300;
+
+/** The kinds that build on the parent's node transaction (`RenewalArm::builds_on_parent`). */
+const PARENT_KINDS: readonly RenewKind[] = ['refund', 'node'];
+
+/** The sequence of input 0 of a stored transaction, when it is a 32-bit number; undefined otherwise. */
+function firstSequence(tx: unknown): number | undefined {
+  const input = isRecord(tx) && Array.isArray(tx.input) ? tx.input[0] : undefined;
+  const sequence = isRecord(input) ? input.sequence : undefined;
+  return isU32(sequence) ? sequence : undefined;
+}
+
+/**
+ * The kind of the renewal of a stored `TreeNode`, as SDK 0.28.3 picks it (`RenewalArm::for_leaf`), which reads each
+ * timelock as the low 16 bits of its sequence (`to_consensus_u32() as u16`): `decrement` for a returned leaf
+ * (`status` `Returned`) whose refund timelock is above 300, else `zero` for a node transaction at timelock 0, else
+ * `node` for one at 100 or below, else `refund`. Undefined for a node without a node or refund sequence.
+ */
+export function renewKind(node: unknown): RenewKind | undefined {
+  const nodeSequence = isRecord(node) ? firstSequence(node.node_tx) : undefined;
+  const refundSequence = isRecord(node) ? firstSequence(node.refund_tx) : undefined;
+  if (nodeSequence === undefined || refundSequence === undefined) {
+    return undefined;
+  }
+  const nodeTimelock = nodeSequence & 0xffff;
+  if (
+    (node as Record<string, unknown>).status === 'Returned' &&
+    (refundSequence & 0xffff) > RENEW_DECREMENT_MIN_TIMELOCK
+  ) {
+    return 'decrement';
+  }
+  if (nodeTimelock === 0) {
+    return 'zero';
+  }
+  return nodeTimelock <= RENEW_NODE_TIMELOCK ? 'node' : 'refund';
+}
+
+/**
+ * The renewal context entry of one leaf from its stored `TreeNode` and, for the kinds that build on it, the stored
+ * node of its parent (the node `parent_node_id` names, with that id). Undefined when the leaf has no entry of a sign
+ * context (`signLeaf`), no kind, or needs a parent that is missing or unreadable.
+ */
+export function renewLeaf(leafId: string, node: unknown, parent: unknown): RenewLeaf | undefined {
+  const entry = signLeaf(leafId, node);
+  const kind = renewKind(node);
+  if (!entry || !kind) {
+    return undefined;
+  }
+  if (!PARENT_KINDS.includes(kind)) {
+    return { ...entry.leaf, kind };
+  }
+  const parentId = (node as Record<string, unknown>).parent_node_id;
+  if (typeof parentId !== 'string' || !isRecord(parent) || parent.id !== parentId) {
+    return undefined;
+  }
+  const parentNodeTx = rawTransaction(parent.node_tx);
+  return parentNodeTx ? { ...entry.leaf, kind, parentNodeTx: parentNodeTx.toString('hex') } : undefined;
+}
+
+/**
+ * The renewal context of the leaves `leafIds`, from their stored nodes and the stored parents (by leaf id): exactly
+ * these leaves, each once, in this order. Undefined when there is none to hand over: no leaf or more than the cap, a
+ * leaf twice, or a leaf without an entry (`renewLeaf`).
+ */
+export function renewContext(
+  leafIds: readonly string[],
+  nodes: ReadonlyMap<string, unknown>,
+  parents: ReadonlyMap<string, unknown>,
+): RenewContext | undefined {
+  if (leafIds.length === 0 || leafIds.length > MAX_CONTEXT_LEAVES || new Set(leafIds).size !== leafIds.length) {
+    return undefined;
+  }
+  const leaves: RenewLeaf[] = [];
+  for (const leafId of leafIds) {
+    const leaf = renewLeaf(leafId, nodes.get(leafId), parents.get(leafId));
+    if (!leaf) {
+      return undefined;
+    }
+    leaves.push(leaf);
+  }
+  return { purpose: 'renew', leaves };
+}
+
+/** The `parent_node_id` of a stored node, when it names one. */
+export function parentNodeId(node: unknown): string | undefined {
+  const id = isRecord(node) ? node.parent_node_id : undefined;
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
+}
+
+/**
+ * The leaves a `signFrost` request signs for (SDK `ExternalFrostJob`: `derivation.leafId.id` of each job), each once,
+ * in the order they first appear; undefined when the request is no non-empty list of jobs that each name a leaf.
+ */
+export function frostLeafIds(jobs: unknown): string[] | undefined {
+  if (!Array.isArray(jobs) || jobs.length === 0) {
+    return undefined;
+  }
+  const ids: string[] = [];
+  for (const job of jobs as unknown[]) {
+    const derivation = isRecord(job) ? job.derivation : undefined;
+    const id = isRecord(derivation) ? nodeId(derivation.leafId) : undefined;
+    if (id === undefined) {
+      return undefined;
+    }
+    if (!ids.includes(id)) {
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
 /** Where the sync service reads the nodes of a wallet's own leaves. */
 export interface LeafStore {
   /** The stored `TreeNode` of each of the leaves `leafIds` of the wallet `identityPublicKey` that is stored, by id. */
   nodes(identityPublicKey: string, leafIds: readonly string[]): Promise<Map<string, unknown>>;
+  /**
+   * The stored parent of each of the leaves `leaves` (a leaf id and the id of its parent) whose parent is stored, by
+   * leaf id: the node with exactly that id among the leaf's stored ancestors.
+   */
+  parents(
+    identityPublicKey: string,
+    leaves: readonly { leafId: string; parentId: string }[],
+  ): Promise<Map<string, unknown>>;
 }
 
 /**
@@ -378,5 +516,22 @@ export class PostgresLeafStore implements LeafStore {
       [Buffer.from(identityPublicKey, 'hex'), [...leafIds]],
     );
     return new Map(rows.map((row) => [row.id, row.data]));
+  }
+
+  /**
+   * The parents from `brz_tree_ancestors`, where the SDK keeps the chain of each leaf (`leaf_id`, then each ancestor
+   * by `id`, with the serialized `TreeNode` in `data`), of the wallet's own tenant. A parent the SDK has not stored
+   * (it fetches a missing one from the operators while it renews) is not in the answer, and the leaf gets no context.
+   */
+  async parents(
+    identityPublicKey: string,
+    leaves: readonly { leafId: string; parentId: string }[],
+  ): Promise<Map<string, unknown>> {
+    const rows = await this.storage.query<{ leaf_id: string; id: string; data: unknown }>(
+      `SELECT "leaf_id", "id", "data" FROM "brz_tree_ancestors" WHERE "user_id" = $1 AND "leaf_id" = ANY($2::text[])`,
+      [Buffer.from(identityPublicKey, 'hex'), leaves.map((leaf) => leaf.leafId)],
+    );
+    const wanted = new Map(leaves.map((leaf) => [leaf.leafId, leaf.parentId]));
+    return new Map(rows.filter((row) => wanted.get(row.leaf_id) === row.id).map((row) => [row.leaf_id, row.data]));
   }
 }

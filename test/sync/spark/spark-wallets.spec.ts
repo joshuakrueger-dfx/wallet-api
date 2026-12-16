@@ -32,7 +32,7 @@ import {
 } from '../../../src/sync/spark/spark-wallets';
 import { MemoryLogger } from '../support/fakes';
 import { operatorLoginChallenge } from '../support/login-challenge';
-import { contextLeaf, fakeLeaves, requestLeaf, storedNode } from './sign-context.fixtures';
+import { contextLeaf, fakeLeaves, rawTx, requestLeaf, storedNode, storedTx } from './sign-context.fixtures';
 
 const A = '00000000-0000-4000-8000-0000000000a1';
 const B = '00000000-0000-4000-8000-0000000000b2';
@@ -134,7 +134,10 @@ function setup(
 ) {
   // The wallets' own leaves and their values; `leaf-a` is the one leaf of the fake SDK's package (1000 + 3 sats).
   const leafValues = new Map<string, number>([['leaf-a', 1003]]);
-  const leaves = fakeLeaves(leafValues);
+  // Stored nodes and stored parents a test puts into the SDK's leaf store itself, by leaf id.
+  const storedNodes = new Map<string, unknown>();
+  const storedParents = new Map<string, unknown>();
+  const leaves = fakeLeaves(leafValues, storedNodes, storedParents);
   // The leaves of pending transfers, as the coordinator would answer them: every leaf a claim names, worth 500 sats.
   const claimLeaves = jest.fn(
     async (_identity: string, request: unknown) =>
@@ -240,6 +243,8 @@ function setup(
   return {
     wallets,
     leafValues,
+    storedNodes,
+    storedParents,
     leaves,
     claimLeaves,
     claimSourceFor,
@@ -1851,6 +1856,82 @@ describe('SparkWallets jobs', () => {
       expect(sdk.publishSignedTransferPackage).not.toHaveBeenCalled();
       expect(store.prepareSend).not.toHaveBeenCalled();
       expect(store.failSend).toHaveBeenCalledWith('s1', 'unsupported-package');
+    });
+  });
+
+  describe('the renewal of a leaf', () => {
+    // A leaf whose node transaction is at the initial timelock and whose refund runs low: the SDK renews it on the
+    // parent's output (`refund`). The parent spends nothing real here; the device checks the bytes, not this test.
+    const node = (id: string, change: Record<string, unknown> = {}) => ({
+      ...storedNode(id, 4000),
+      parent_node_id: `${id}-parent`,
+      node_tx: storedTx(4000, 2000),
+      refund_tx: storedTx(4000, 100),
+      ...change,
+    });
+    const parent = (id: string) => ({ id: `${id}-parent`, node_tx: storedTx(4000, 0), status: 'Splitted' });
+    const job = (id: string) => ({
+      derivation: { type: 'signingLeaf', leafId: { id } },
+      sighash: [1],
+      verifyingKey: [2],
+    });
+    const renewal = (sdk: FakeSdk, ids: string[]) =>
+      sdk.syncWallet.mockImplementationOnce(async () => {
+        await (sdk.signers as Signers).spark.signFrost(ids.map(job));
+        return {};
+      });
+
+    it('hands the device the renewal context of the leaves from the leaf store, with the parent where it builds on it', async () => {
+      const { wallets, sdk, bridge, storedNodes, storedParents, store } = await opened();
+      storedNodes.set('r1', node('r1')).set('z1', node('z1', { node_tx: storedTx(4000, 0) }));
+      storedParents.set('r1', parent('r1'));
+      renewal(sdk, ['r1', 'z1']);
+      await wallets.syncAll();
+      await wallets.idle();
+      const frost = bridge.call.mock.calls.filter((call) => call[3] === 'signFrost');
+      expect(frost).toHaveLength(1);
+      expect(frost[0].slice(0, 4)).toEqual([A, { job: 'claim', jobRef: null }, 'spark', 'signFrost']);
+      expect((frost[0] as unknown[])[5]).toEqual({
+        purpose: 'renew',
+        leaves: [
+          {
+            ...contextLeaf('r1', 4000),
+            nodeTx: rawTx(4000, 2000),
+            refundSequence: 100,
+            kind: 'refund',
+            parentNodeTx: rawTx(4000, 0),
+          },
+          { ...contextLeaf('z1', 4000), nodeTx: rawTx(4000, 0), refundSequence: 100, kind: 'zero' },
+        ],
+      });
+      expect(store.setWalletState).toHaveBeenLastCalledWith(A, { status: 'ready', balanceSats: 2500 });
+    });
+
+    it('asks the device for no renewal of a leaf the store does not hold with its parent, and syncs on', async () => {
+      const { wallets, sdk, bridge, storedNodes, store } = await opened();
+      // The parent is not stored (the SDK fetches it from the operators while it renews).
+      storedNodes.set('r1', node('r1'));
+      sdk.syncWallet.mockImplementationOnce(async () => {
+        // The SDK keeps a leaf it could not renew and goes on with the sync.
+        await (sdk.signers as Signers).spark.signFrost([job('r1')]).catch(() => undefined);
+        return {};
+      });
+      await wallets.syncAll();
+      await wallets.idle();
+      expect(bridge.call.mock.calls.filter((call) => call[3] === 'signFrost')).toEqual([]);
+      // No claim was refused: the wallet state carries no error code.
+      expect(store.setWalletState).toHaveBeenLastCalledWith(A, { status: 'ready', balanceSats: 2500 });
+    });
+
+    it('hands over no renewal context while the SDK keeps its leaves where they cannot be read', async () => {
+      const { wallets, sdk, bridge } = await opened({ leafStore: false });
+      sdk.syncWallet.mockImplementationOnce(async () => {
+        await (sdk.signers as Signers).spark.signFrost([job('r1')]).catch(() => undefined);
+        return {};
+      });
+      await wallets.syncAll();
+      await wallets.idle();
+      expect(bridge.call.mock.calls.filter((call) => call[3] === 'signFrost')).toEqual([]);
     });
   });
 
