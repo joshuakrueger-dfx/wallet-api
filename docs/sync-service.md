@@ -748,6 +748,47 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   package the device signed, claimed once. The request timeout (`SPARK_REQUEST_TIMEOUT_SECONDS`) of a send counts from
   when it last became `requested` (`requested_at`: its insert, or its renewal), so a renewed send has the whole
   timeout again. The migration gives `wallet_sync` no new right; it reads the new columns and writes none of them.
+- **Sign policy of the proxy signer.** The device decides every signature and checks everything again
+  (`@dfx.swiss/wallet`, README); the proxy signer only does not ask it for what it refuses, and hands it the data it
+  builds from. Per signer call (`src/sync/spark/sign-bridge.ts`), each refusal without a sign request:
+
+  | Call                                                                                                          | Forwarded                                                                                                                                  | Refused here                                                                                                          |
+  | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+  | every call                                                                                                    | as one plain-data copy of its arguments, the copy that was checked                                                                         | `not-plain`: a Proxy, a getter, an object of another class, a cycle, an own `__proto__` key                           |
+  | `signAuthenticationChallenge`                                                                                 | a login challenge of an operator or the SSP, issued to this identity now, labelled `session`                                               | `not-bytes`, `identity-proof`, `lnurl-message`, `login-challenge`, `login-identity`, `login-stale`                    |
+  | `signMessage`                                                                                                 | only the claim message the proxy built from the `prepareClaim` of a transfer and its answer, once, in the job that prepared it             | `not-bytes`, `identity-proof`, `lnurl-message`, `sign-message`                                                        |
+  | `prepareTransfer` (a leaf swap)                                                                               | with the `swap` context of exactly its leaves, at most 48 leaves                                                                           | `leaf-limit`, `sign-context`                                                                                          |
+  | `prepareClaim`                                                                                                | with the `claim` context of exactly its leaves (from the coordinator), at most 48 leaves                                                   | `leaf-limit`, `sign-context`; `answer-too-large` for a transfer whose claim answer wallet-api refused with 413 before |
+  | `signFrost`                                                                                                   | the refunds of a `prepareTransfer` or `prepareClaim` of the job without a context; a renewal with its `renew` context, in a sync or a send | `renew-context`, `renew-job`                                                                                          |
+  | the static deposit and watchtower calls, `prepareTokenTransaction`, `signSparkInvoice`, `signLeafRefundSpend` | never                                                                                                                                      | `never-signed` (after `not-bytes`, `identity-proof` and `lnurl-message`, which keep their codes)                      |
+  | `signEcdsa`, `signEcdsaRecoverable`, `signHashSchnorr` (Breez)                                                | only on a strict child derivation path                                                                                                     | `identity-key` for the root, `not-path` otherwise                                                                     |
+  | every other call                                                                                              | as it comes, labelled with the current job                                                                                                 |                                                                                                                       |
+
+  A send never gets a signature of the device for its package from the proxy: the device signs the package itself,
+  with its `send` context (`signContext` of the send), only a package whose leaves are worth exactly amount plus fee.
+  The rules are pinned by mutation: `node tools/mutate.mjs tools/mutations-p.json` applies one plausible wrong
+  variant of a rule at a time, and the unit tests kill every one of them ([tools/README-mutations.md](../tools/README-mutations.md)).
+
+- **The swap cap and what follows from it.** The device gives away at most 1,000,000 sats in one leaf swap per
+  confirmed send (`SPARK_SWAP_MAX_SATS`), and only leaves the payment needs (the minimal set): what a dishonest sync
+  service and service provider could keep together is bounded by it (spark-spike.md, 6.5). This service applies the
+  same two rules before anything is shown or signed: it takes the leaves the total does not need out of the SDK's
+  swap (`minimalSwapLeaves`) and asks for no swap above the cap. The consequence: a payment that needs a larger swap
+  cannot be made while the cap holds, for example one from a wallet whose only leaf that covers it is worth more than
+  1,000,000 sats. Such a send ends `failed` with `swap-cap` before the user is asked, and the device shows that the
+  payment cannot be made now and that a smaller amount may work (`SPARK_SWAP_TOO_LARGE_MESSAGE`). Nothing was signed
+  and nothing moved.
+- **The states of a send with a leaf swap**, from the prepare to the package (spark-spike.md, 6.4): `prepared` without
+  a package and `swap: { sats, confirmedAt: null }` waits for the user; `POST send/:id/confirm` stores the yes once; this
+  service takes it once and swaps only when amount, fee and value to swap are still the confirmed ones; then it stores
+  the package with `swap.confirmedAt`. The ends, each `failed` with its code and none swapped a second time:
+  `swap-cap` (over the cap, before the user is asked), `swap-changed` (amount, fee or value no longer the confirmed
+  ones: before the swap nothing is signed; after it the package is not stored, so a fee higher than confirmed is never
+  signed), `swap-incomplete` (a second swap would be needed), `swap-interrupted` (the outcome of the swap is unknown:
+  its publish failed, or this service stopped during it; what it moved comes back with a later sync), and
+  `leaf-limit`, `answer-too-large`, `sign-context`, `signer-refused`, `signer-timeout` for the swap's sign requests. A
+  413 on a swap's sign request ends the send at once (`answer-too-large`): the confirmation is taken, so nothing is
+  tried again.
 - **Contract test of the sign contexts.** `npm run test:spark-contract` (`test/contract/spark-device.contract-spec.ts`)
   runs the real device rule of `@dfx.swiss/wallet` and `@dfx.swiss/core` (the strict decoders, the builders of the
   refunds and renewals and the sighash rule `SparkDeviceSession` calls) against the contexts this service builds, for
