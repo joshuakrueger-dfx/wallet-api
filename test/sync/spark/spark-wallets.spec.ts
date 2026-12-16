@@ -1679,6 +1679,41 @@ describe('SparkWallets jobs', () => {
       expect(store.failSend.mock.calls).toEqual([['s1', 'unsupported-package']]);
     });
 
+    // The device signed the swap and the SDK took it; its error does not tell whether the leaves reached the service
+    // provider. Whatever the error's text says, the swap's outcome is unknown: the send ends as an interrupted swap,
+    // and what the swap moved comes back with a later sync.
+    it.each([
+      ['a connection error', new Error('transport error: connection reset')],
+      ['an error that reads like the payment', new Error('insufficient funds')],
+      ['an error that reads like a destination', new Error('invalid response')],
+      ['no error object', 'no error object'],
+    ])('ends the send as swap-interrupted when the publish of the signed swap fails with %s', async (_label, error) => {
+      const { wallets, store, sdk } = await confirmed();
+      sdk.buildUnsignedTransferPackage.mockResolvedValueOnce(swap());
+      sdk.publishSignedTransferPackage.mockRejectedValueOnce(error);
+      await wallets.requests();
+      await wallets.idle();
+      expect(sdk.publishSignedTransferPackage).toHaveBeenCalledTimes(1);
+      // No second build, no package, and no second swap: the confirmation was taken once.
+      expect(sdk.buildUnsignedTransferPackage).toHaveBeenCalledTimes(1);
+      expect(store.storeSwappedPackage).not.toHaveBeenCalled();
+      expect(store.claimSwap).toHaveBeenCalledTimes(1);
+      expect(store.failSend.mock.calls).toEqual([['s1', 'swap-interrupted']]);
+    });
+
+    it('names a refusal of a signer call of the swap rather than an unknown outcome', async () => {
+      const { wallets, store, sdk } = await confirmed();
+      sdk.buildUnsignedTransferPackage.mockResolvedValueOnce(swap());
+      // The claim of the leaves that come back names no leaf the proxy can read: refused before a sign request.
+      sdk.publishSignedTransferPackage.mockImplementationOnce(async () => {
+        await sdk.signers?.spark.prepareClaim({ transferId: 'back', leaves: [{ id: 'x' }] });
+        return { type: 'swapCompleted' };
+      });
+      await wallets.requests();
+      await wallets.idle();
+      expect(store.failSend.mock.calls).toEqual([['s1', 'sign-context']]);
+    });
+
     it.each([
       ['for a reason of its own', 'policy', 'signer-refused'],
       ['because its answer was too large to store', 'answer-too-large', 'answer-too-large'],

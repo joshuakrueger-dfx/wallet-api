@@ -102,6 +102,9 @@ export class UnsupportedPackageError extends Error {
   }
 }
 
+/** The error code of a send whose confirmed leaf swap did not run to its end, with an unknown outcome. */
+export const SWAP_INTERRUPTED_CODE = 'swap-interrupted';
+
 /**
  * The error codes of a send that ends before a device is asked to sign, besides `leaf-limit`, `unsupported-package`
  * and `sign-context`:
@@ -110,7 +113,10 @@ export class UnsupportedPackageError extends Error {
  * - `swap-cap`, `swap-not-minimal`: the leaf swap the send needs is one the device refuses (`swapRefusal`);
  * - `swap-changed`: when the confirmed swap was to be carried out, the send no longer was what the user confirmed
  *   (another amount, fee, or value to swap);
- * - `swap-incomplete`: after its one swap the wallet's leaves still do not add up to the amount.
+ * - `swap-incomplete`: after its one swap the wallet's leaves still do not add up to the amount;
+ * - `swap-interrupted` (`SWAP_INTERRUPTED_CODE`): the swap did not run to its end and its outcome is unknown: the
+ *   publish of the signed swap failed, or (set by the store when the wallet opens) the sync service stopped between
+ *   taking the confirmation and storing the package. What the swap moved comes back with a later sync.
  */
 export class SendEndError extends Error {
   constructor(readonly code: string) {
@@ -1030,9 +1036,17 @@ export class SparkWallets {
           request: unknown,
         ) => Promise<unknown>;
         const signed = await sign(plan.unsigned.prepareTransfer);
-        const outcome = await sdk.publishSignedTransferPackage({
-          signedPackage: { unsigned: plan.unsigned, signature: { type: 'transfer', signed } },
-        });
+        let outcome: Awaited<ReturnType<SdkInstance['publishSignedTransferPackage']>>;
+        try {
+          outcome = await sdk.publishSignedTransferPackage({
+            signedPackage: { unsigned: plan.unsigned, signature: { type: 'transfer', signed } },
+          });
+        } catch (error) {
+          // The signed swap went to the SDK, and its error does not tell whether the leaves reached the service
+          // provider: the outcome is unknown. The send ends as a swap that did not run to its end (what it moved comes
+          // back with a later sync), unless a named refusal of a signer call of the swap (its claim) says more.
+          throw wallet.refusal ? error : new SendEndError(SWAP_INTERRUPTED_CODE);
+        }
         if (outcome.type !== 'swapCompleted') {
           throw new UnsupportedPackageError();
         }

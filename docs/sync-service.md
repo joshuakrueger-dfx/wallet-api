@@ -721,9 +721,10 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   context. Before it asks, it takes the leaves the total does not need out of the SDK's swap package (the device
   refuses a swap that gives away more than the payment needs) and asks for no swap of more than 1,000,000 sats. One
   swap per confirmation: a send that needs another swap afterwards fails (`swap-incomplete`), one that is no longer
-  what the user confirmed when the swap is to run fails without a signature (`swap-changed`), and one whose swap this
-  service did not finish before it stopped fails when the wallet opens again (`swap-interrupted`; the leaves come back
-  with the next claim). Only a `transfer` package is stored for the device; anything else fails as
+  what the user confirmed when the swap is to run fails without a signature (`swap-changed`), and one whose swap has an
+  unknown outcome fails as `swap-interrupted`: the publish of the signed swap failed (the SDK's error does not tell
+  whether the leaves reached the SSP), or this service did not finish the swap before it stopped (set when the wallet
+  opens again). The leaves come back with the next claim; nothing is swapped a second time for the confirmation. Only a `transfer` package is stored for the device; anything else fails as
   `unsupported-package`.
 - **Publishing once.** A signed send is claimed (`publishing`) before its package goes to the operators and is never
   published again. Any error of the publish, and a publish that a stop interrupted, leaves it `unknown`: the SDK's

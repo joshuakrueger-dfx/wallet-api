@@ -593,7 +593,8 @@ prepared or swapped ends `failed` with one of these `errorCode` values, besides 
 sync service has no leaf data to hand over), `package-value` (the leaves of the package are not worth exactly amount
 plus fee), `swap-cap` (the swap would give away more than 1,000,000 sats), `swap-changed` (when the swap was to run,
 the send was no longer what the user confirmed), `swap-incomplete` (the leaves still do not add up after the swap),
-and `swap-interrupted` (the sync service stopped during the swap). The states, what a repeated request does at each
+and `swap-interrupted` (the outcome of the swap is unknown: its publish failed, or the sync service stopped during
+the swap; what it moved comes back with a later sync). The states, what a repeated request does at each
 point, and what remains to be trusted are in [docs/spark-spike.md](docs/spark-spike.md), sections 6.4 and 6.5.
 
 `POST /v1/wallet/spark/send/:id/renew` takes no body (one that is sent is ignored). It is for a prepared send the
