@@ -544,6 +544,15 @@ function cases(context: Context): Case[] {
       path: '/v1/wallet/lnurl/lookups/00000000-0000-4000-8000-00000000abcd?waitSeconds=0',
       session: true,
     },
+    {
+      route: 'POST /v1/wallet/lnurl/lookups/:id/renew',
+      label: 'LNURL lookup renewal of an unknown id',
+      status: 404,
+      code: 'LnurlLookupNotFound',
+      method: 'POST',
+      path: '/v1/wallet/lnurl/lookups/00000000-0000-4000-8000-00000000abcd/renew',
+      session: true,
+    },
 
     // Spark (spark family): the device's session, its sign requests, and the requests the sync service carries out.
     // The cases run in this order; the session ends last, so the sign requests are polled on a live session.
@@ -649,6 +658,17 @@ function cases(context: Context): Case[] {
       path: `/v1/wallet/spark/send/${SPARK_SEND}/signature`,
       session: true,
       json: { signature: { type: 'transfer', signed: {} } },
+    },
+    // A send of an LNURL lookup: the lookup is read from lnurl_lookup (here an unknown one).
+    {
+      route: 'POST /v1/wallet/spark/send',
+      label: 'Spark send of an unknown LNURL lookup',
+      status: 404,
+      code: 'LnurlLookupNotFound',
+      method: 'POST',
+      path: '/v1/wallet/spark/send',
+      session: true,
+      json: { lookupId: '00000000-0000-4000-8000-00000000abcd' },
     },
     // A send with a request id and an amount in fiat: converted with the price the sync service wrote (price_quote).
     {

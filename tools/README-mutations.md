@@ -43,6 +43,13 @@ amount the user saw) and the grants and checks of the migration. They need the d
 `--config jest.sync.config.js --tests test/lnurl,test/sync/lnurl,test/wallet-lookups.spec.ts` with
 `SYNC_TEST_DATABASE_URL`.
 
+`tools/mutations-s.json` lists the variants of the Spark send of an LNURL lookup (S01 to S24): a destination, an amount
+in fiat or another amount next to the lookup, which lookups may be paid, the checks of the offer's invoice (amount,
+sats and msat, description hash, network), the quote's expiry at the send, the signature and the renewal of the send,
+the stored lookup and offer and their answer to the device, the account filter, the grants and check of the migration,
+and the renewal of a lookup. S01 to S21 run with `--config jest.spark.config.js --tests test/spark`, S22 to S24 with
+`--config jest.sync.config.js --tests test/lnurl`, both with `SYNC_TEST_DATABASE_URL`.
+
 ## Run
 
 From the root of the repository, after `npm ci`:

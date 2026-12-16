@@ -192,6 +192,25 @@ describe('POST and GET /v1/wallet/lnurl/lookups', () => {
     }
   });
 
+  it('renews a lookup with 201, counted against the budget of writes', async () => {
+    const { app, call, store, limiter } = await start();
+    try {
+      const take = jest.spyOn(limiter, 'take');
+      const renewed = await call('POST', `/${ID}/renew`);
+      expect(renewed.status).toBe(201);
+      expect(await renewed.json()).toMatchObject({ id: ID, status: 'pending' });
+      expect(store.lookup).toHaveBeenCalledWith(ACCOUNT, ID);
+      expect(take).toHaveBeenCalledWith(ACCOUNT);
+      expect((await call('POST', '/not-a-uuid/renew')).status).toBe(400);
+      expect(await codeOf(await call('POST', `/${ID}/renew`, undefined, false))).toEqual({
+        status: 401,
+        code: 'SessionRequired',
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
   it('answers 404 LnurlLookupNotFound for a lookup the account does not have', async () => {
     const { app, call } = await start({ found: false });
     try {

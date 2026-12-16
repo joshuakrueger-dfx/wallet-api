@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { decodeSparkAddress } from '../addresses/spark-address';
-import { WalletErrors } from '../common/wallet-error';
+import { WalletErrors, walletError } from '../common/wallet-error';
 import { priceFreshness } from '../prices/price-freshness';
 import { QUOTE_FRESH_MS } from '../prices/price-periods';
 import { bolt11ExpiresAt } from './bolt11';
-import { readSparkDestination, readSparkInput, sparkDestinationKind } from './spark-destination';
+import { SparkInput, readSparkDestination, readSparkInput, sparkDestinationKind } from './spark-destination';
 import { FiatAmount, fiatToSats, readFiatAmount, sameFiatAmount } from './spark-fiat';
 import { SparkIdentityProof, SparkIdentityProofs, SparkIdentityPurpose } from './spark-identity-proof';
 import { SPARK_SESSION_LIVE_SECONDS } from './spark-session';
@@ -11,15 +12,20 @@ import {
   PaymentRow,
   ReceiveRow,
   SendFiat,
+  SendLnurl,
   SendRow,
   SignRequestRow,
   SparkStore,
   isOpenIdentityConflict,
 } from './spark.store';
 
-/** What `POST /v1/wallet/spark/send` takes: the destination and at most one of the two amounts. */
+/**
+ * What `POST /v1/wallet/spark/send` takes: the destination and at most one of the two amounts, or instead of the
+ * destination the id of a resolved LNURL lookup (`lookupId`), whose invoice is paid.
+ */
 export type SparkSendRequest = {
-  destination: string;
+  destination?: string;
+  lookupId?: string;
   amountSats?: number;
   /** `{ amount, currency }`; checked here, so a malformed one answers 400 `SparkAmountInvalid`. */
   amountFiat?: unknown;
@@ -92,20 +98,40 @@ function invoiceExpiresAt(destination: string): Date | null {
 }
 
 /**
+ * When a send can no longer be paid: the expiry of its invoice, and for a send of a lookup the earlier of that and the
+ * offer's (an OpenCryptoPay quote may run out before its invoice).
+ */
+function sendExpiresAt(send: { destination: string; lnurl: SendLnurl | null }): Date | null {
+  const invoice = invoiceExpiresAt(send.destination);
+  const offer = send.lnurl?.offer.expiresAt ? new Date(send.lnurl.offer.expiresAt) : null;
+  // The destination of a send of a lookup is always the offer's invoice.
+  return offer && invoice && offer < invoice ? offer : invoice;
+}
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
  * A send as the routes answer it: the row, what its destination is (`kind`, and for an invoice when it expires), and
  * for an amount entered in fiat that amount and the price it was converted with (`rate`), so the client can show fiat
  * next to the sats and the fee. `signContext` is handed through as the sync service stored it: the device reads it
  * strictly and trusts none of it.
  */
 function sendView(row: SendRow) {
-  const { fiat, swapSats, confirmedAt, ...send } = row;
+  const { fiat, swapSats, confirmedAt, lnurl, ...send } = row;
   return {
     ...send,
     // A send whose leaves have to be swapped with the service provider first: what the swap gives away, and when the
     // user confirmed the send with it. Until then it is prepared without a package.
     swap: swapSats === null ? null : { sats: swapSats, confirmedAt: iso(confirmedAt) },
     kind: sparkDestinationKind(row.destination),
-    invoiceExpiresAt: iso(invoiceExpiresAt(row.destination)),
+    invoiceExpiresAt: iso(sendExpiresAt(row)),
+    // A send of a scanned LNURL-pay or OpenCryptoPay link: the lookup and its offer as it was when the send was made
+    // (docs/spark-scan-to-pay.md). The device reads from it what it checks before it signs: the invoice (also the
+    // destination), the metadata and its hash, merchant, fiat, quote and expiry, and the link, host, link id and
+    // callback with which it can ask the DFX API for the same invoice itself (section 3, open decision D1).
+    lnurl: lnurl ? { lookupId: lnurl.lookupId, offer: lnurl.offer } : null,
     amountFiat: fiat ? { amount: fiat.amount, currency: fiat.currency } : null,
     rate: fiat ? { currency: fiat.currency, price: fiat.price, time: iso(fiat.priceTime) } : null,
     createdAt: iso(row.createdAt),
@@ -299,20 +325,27 @@ export class SparkService {
     if (amountFiat === undefined) {
       throw WalletErrors.sparkAmountInvalid();
     }
-    const destination = readSparkDestination(request.destination);
+    const lnurl = request.lookupId === undefined ? null : await this.lookupSend(accountId, request);
+    const destination = lnurl ? lnurl.destination : readSparkDestination(request.destination ?? '');
     if (!destination) {
       throw WalletErrors.sparkDestinationUnsupported();
     }
     if (destination.kind === 'sparkAddress' && request.amountSats === undefined && !amountFiat) {
       throw WalletErrors.sparkAmountRequired();
     }
-    const asked = { destination: destination.destination, amountSats: request.amountSats ?? null, amountFiat };
+    // The invoice of a lookup carries its amount; the send stores none of its own.
+    const asked = {
+      destination: destination.destination,
+      amountSats: lnurl ? null : (request.amountSats ?? null),
+      amountFiat,
+    };
     const clientRequestId = request.clientRequestId?.toLowerCase() ?? null;
     const known = clientRequestId ? await this.store.sendByClientRequest(accountId, clientRequestId) : undefined;
     if (known) {
       return this.sameSend(known, asked);
     }
-    if (destination.kind === 'bolt11' && bolt11ExpiresAt(destination.invoice).getTime() <= this.now()) {
+    const expiresAt = sendExpiresAt({ destination: destination.destination, lnurl: lnurl?.send ?? null });
+    if (expiresAt && expiresAt.getTime() <= this.now()) {
       throw WalletErrors.sparkInvoiceExpired();
     }
     const fiat = amountFiat ? await this.convert(amountFiat) : null;
@@ -325,6 +358,7 @@ export class SparkService {
         amountSats: fiat ? fiat.amountSats : asked.amountSats,
         clientRequestId,
         fiat: fiat ? fiat.stored : null,
+        lnurl: lnurl?.send ?? null,
       },
       SPARK_LIMITS.maxOpenRequests,
     );
@@ -338,6 +372,50 @@ export class SparkService {
     }
     // A request with the same id that was stored between the lookup above and the insert.
     return stored.created ? sendView(stored.row) : this.sameSend(stored.row, asked);
+  }
+
+  /**
+   * The invoice of a resolved lookup of the account, for `POST send` with `lookupId` (docs/spark-scan-to-pay.md, plan
+   * PR 10). 400 `SparkLookupConflict` with a destination as well, 400 `SparkAmountConflict` with an amount in fiat or
+   * an amount in sats that is not the invoice's; 404 `LnurlLookupNotFound`; 409 `LnurlLookupNotReady` while it is
+   * pending or waits for an amount, 409 `LnurlLookupFailed` for a failed lookup (an amount the merchant changed, an
+   * expired link, no Lightning, ...) and for an offer whose invoice is not the one it describes (amount, description
+   * hash of the metadata, network).
+   */
+  private async lookupSend(
+    accountId: string,
+    request: SparkSendRequest,
+  ): Promise<{ destination: SparkInput & { kind: 'bolt11' }; send: SendLnurl }> {
+    if (request.destination !== undefined) {
+      throw walletError(400, 'SparkLookupConflict');
+    }
+    if (request.amountFiat !== undefined) {
+      throw WalletErrors.sparkAmountConflict();
+    }
+    const lookup = await this.store.lnurlLookup(accountId, request.lookupId as string);
+    if (!lookup) {
+      throw walletError(404, 'LnurlLookupNotFound');
+    }
+    if (lookup.status === 'failed') {
+      throw walletError(409, 'LnurlLookupFailed');
+    }
+    const offer = lookup.status === 'invoice' ? lookup.offer : null;
+    if (!offer?.invoice) {
+      throw walletError(409, 'LnurlLookupNotReady');
+    }
+    const destination = readSparkDestination(offer.invoice.bolt11);
+    if (
+      destination?.kind !== 'bolt11' ||
+      destination.invoice.amountMsat !== BigInt(offer.invoice.amountMsat) ||
+      offer.invoice.amountSats * 1000 !== offer.invoice.amountMsat ||
+      destination.invoice.descriptionHash !== sha256Hex(offer.metadata)
+    ) {
+      throw walletError(409, 'LnurlLookupFailed');
+    }
+    if (request.amountSats !== undefined && request.amountSats !== offer.invoice.amountSats) {
+      throw WalletErrors.sparkAmountConflict();
+    }
+    return { destination, send: { lookupId: lookup.id, offer } };
   }
 
   /**
@@ -415,6 +493,13 @@ export class SparkService {
     if (!fitsAnswer(signature)) {
       throw WalletErrors.sparkAnswerTooLarge();
     }
+    // A send of a lookup whose quote or invoice ran out takes no signature: nothing is published for it, and the way on
+    // is a renewal of the lookup (`POST /v1/wallet/lnurl/lookups/:id/renew`) and a new send.
+    const current = await this.store.send(accountId, id);
+    const expiresAt = current?.lnurl ? sendExpiresAt(current) : null;
+    if (expiresAt && expiresAt.getTime() <= this.now()) {
+      throw WalletErrors.sparkInvoiceExpired();
+    }
     if (!(await this.store.signSend(accountId, id, signature))) {
       await this.failedSendClose(accountId, id);
     }
@@ -481,7 +566,7 @@ export class SparkService {
     if ((row.status !== 'prepared' && row.status !== 'expired') || row.signedAt !== null) {
       throw WalletErrors.sparkRequestClosed();
     }
-    const expiresAt = invoiceExpiresAt(row.destination);
+    const expiresAt = sendExpiresAt(row);
     if (expiresAt && expiresAt.getTime() <= this.now()) {
       throw WalletErrors.sparkInvoiceExpired();
     }

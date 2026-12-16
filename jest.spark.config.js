@@ -15,6 +15,7 @@ module.exports = {
     'src/migrations/1798360000000-SparkIdentityProof.ts',
     'src/migrations/1799170000000-SparkSendRenew.ts',
     'src/migrations/1799180000000-SparkSendSignContext.ts',
+    'src/migrations/1799200000000-SparkSendLookup.ts',
   ],
   coverageReporters: ['text', 'text-summary'],
   coverageThreshold: { global: { branches: 100, functions: 100, lines: 100, statements: 100 } },

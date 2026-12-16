@@ -11,6 +11,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 
 /** 21 million BTC in sats: no amount can be larger. */
@@ -121,11 +122,21 @@ export class CreateSparkSendDto {
   /**
    * What the user pasted or scanned: a mainnet Spark address or a mainnet BOLT11 invoice (an optional `lightning:`
    * prefix is dropped). A Lightning address, an LNURL or anything else is refused with 400 `SparkDestinationUnsupported`.
+   * Required unless `lookupId` is given.
    */
+  @ValidateIf((dto: CreateSparkSendDto) => dto.lookupId === undefined || dto.destination !== undefined)
   @IsString()
   @Length(1, 2048)
   @Matches(/\S/)
-  destination: string;
+  destination?: string;
+
+  /**
+   * Instead of `destination`: the id of a resolved LNURL lookup of the account (`/v1/wallet/lnurl/lookups`), whose
+   * invoice the send pays (docs/spark-scan-to-pay.md).
+   */
+  @IsOptional()
+  @IsUUID()
+  lookupId?: string;
 
   @IsOptional()
   @IsInt()

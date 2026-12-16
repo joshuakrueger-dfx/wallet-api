@@ -201,6 +201,9 @@ the listed host (`src/config/lnurl-hosts.ts`, without a login, `src/sync/lnurl/`
   `seenAmountSats` (the amount the user saw before, for a renewal). 400 `DestinationUnrecognized` for text in no LNURL
   form or a broken LNURL, 400 `DestinationUnsupported` for LNURL-withdraw, -auth, -channel and a host that is not
   listed, 429 `LnurlLookupTooMany` while the account has 5 pending lookups. 201 with the lookup, `status` `pending`.
+- `POST …/:id/renew` (no body): a new lookup of the same target and chosen amount with the amount the user saw (the old
+  invoice's, else the old `seenAmountSats`), for a send whose quote or invoice ran out; a pending lookup is answered as
+  it is. Counted against the same budget; 404 and 429 as above.
 - `GET …/:id?waitSeconds=0..20`: the lookup; with `waitSeconds` the route waits on the database while it is pending.
   404 `LnurlLookupNotFound` for an unknown id or another account's.
 - The lookup: `id`, `kind` (`lnurlPay`, `lightningAddress`), `target`, `address`, `amountSats`, `seenAmountSats`,
@@ -451,18 +454,34 @@ with the error code `answer-too-large`. Every other code of `POST send/:id/refus
 }
 ```
 
-| Field             | Type    | Required | Meaning                                                                                                                                                                                                                                                                                 |
-| ----------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `destination`     | string  | yes      | 1 to 2048 characters, at least one that is no white space: a mainnet Spark address or BOLT11 invoice, as `normalized` of `POST /v1/wallet/destination` answers it (a `lightning:` prefix, surrounding white space, and an invoice in upper case are taken as well)                      |
-| `amountSats`      | integer | no       | 1 to 2,100,000,000,000,000                                                                                                                                                                                                                                                              |
-| `amountFiat`      | object  | no       | `{ "amount": string, "currency": string }` instead of `amountSats`: `amount` a decimal string with at most nine digits before the point and at most two after it, without a sign or a leading zero, above zero (`"10.50"`, `"10.5"`, `"10"`); `currency` exactly `chf`, `eur`, or `usd` |
-| `clientRequestId` | string  | no       | a UUID the device makes once per payment intent                                                                                                                                                                                                                                         |
+| Field             | Type    | Required          | Meaning                                                                                                                                                                                                                                                                                 |
+| ----------------- | ------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lookupId`        | string  | no                | instead of `destination`: the id of a resolved LNURL lookup of the account (section "Lookups"); the send pays its invoice ("A send of an LNURL lookup" below)                                                                                                                           |
+| `destination`     | string  | unless `lookupId` | 1 to 2048 characters, at least one that is no white space: a mainnet Spark address or BOLT11 invoice, as `normalized` of `POST /v1/wallet/destination` answers it (a `lightning:` prefix, surrounding white space, and an invoice in upper case are taken as well)                      |
+| `amountSats`      | integer | no                | 1 to 2,100,000,000,000,000                                                                                                                                                                                                                                                              |
+| `amountFiat`      | object  | no                | `{ "amount": string, "currency": string }` instead of `amountSats`: `amount` a decimal string with at most nine digits before the point and at most two after it, without a sign or a leading zero, above zero (`"10.50"`, `"10.5"`, `"10"`); `currency` exactly `chf`, `eur`, or `usd` |
+| `clientRequestId` | string  | no                | a UUID the device makes once per payment intent                                                                                                                                                                                                                                         |
 
 A Spark address needs an amount, `amountSats` or `amountFiat` (400 `SparkAmountRequired` without one); for an invoice
 both are optional. Both at once answer 400 `SparkAmountConflict`. The JSON type check (400 `BadRequest`) covers
 `destination`, `amountSats`, `clientRequestId` (a UUID), and that `amountFiat` is a JSON object; what `amountFiat`
 holds is checked by the service (400 `SparkAmountInvalid`). The checks run in this order: both amounts, the shape of
 `amountFiat`, the destination, the amount a Spark address needs, the request id, the expiry of the invoice, the price.
+
+**A send of an LNURL lookup** ([docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md), plan PR 10). With `lookupId`
+the destination is the invoice of the lookup's offer, which must be `status` `invoice`: 404 `LnurlLookupNotFound`, 409
+`LnurlLookupNotReady` while it is pending or waits for an amount, 409 `LnurlLookupFailed` for a failed lookup (an
+amount the merchant changed, an expired link, no Lightning) and for an offer whose invoice is not the one it describes
+(its amount, the description hash of the metadata, the network). A `destination` next to it answers 400
+`SparkLookupConflict`, `amountFiat` or an `amountSats` other than the invoice's 400 `SparkAmountConflict`. A lookup
+whose quote or invoice has run out answers 410 `SparkInvoiceExpired`, at the send and again at the signature (`POST
+send/:id/signature` stores nothing then) and at a renewal of the send: the way on is `POST
+/v1/wallet/lnurl/lookups/:id/renew`, a new lookup with the amount the user saw (a changed amount ends it
+`amountChanged`), and a new send. The send keeps the lookup and its offer as they were (`spark_send_request.lnurl_lookup_id`,
+`lnurl_offer`, migration `1799200000000-SparkSendLookup`) and answers them as `lnurl: { lookupId, offer }` (null for
+every other send); `invoiceExpiresAt` is the earlier of the invoice's and the offer's expiry. The offer carries what the
+device checks before it signs, and the link, host, link id, callback and quote with which it can ask the DFX API for
+the same invoice itself (open decision D1), so that check can be added without a change of this answer.
 
 **Amount in fiat.** The service converts `amountFiat` to sats itself, once, with the current price of one bitcoin in
 that currency from `price_quote`, and rounds up to the next sat, so the send never falls short of the amount entered

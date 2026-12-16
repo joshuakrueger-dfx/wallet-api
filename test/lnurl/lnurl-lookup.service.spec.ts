@@ -146,6 +146,56 @@ describe('the LNURL lookup service', () => {
     expect(clock).toBe(0);
   });
 
+  it('renews a resolved lookup with the amount the user saw: the old invoice, else the old amount the user saw', async () => {
+    const invoiceOffer = { invoice: { amountSats: 5742 } } as never;
+    for (const [old, seen] of [
+      [row({ status: 'invoice', offer: invoiceOffer, amountSats: 7, resolvedAt: new Date() }), 5742],
+      [row({ status: 'failed', errorCode: 'expired', seenAmountSats: 99, resolvedAt: new Date() }), 99],
+      [row({ status: 'amountRequired', offer: {} as never, resolvedAt: new Date() }), null],
+    ] as const) {
+      const { store, creates } = fakeStore([old]);
+      await expect(new LnurlLookupService(store, PRD).renew(ACCOUNT, ID)).resolves.toEqual(lookupView(row()));
+      expect(creates).toEqual([
+        {
+          accountId: ACCOUNT,
+          lookup: {
+            kind: old.kind,
+            target: old.target,
+            address: old.address,
+            amountSats: old.amountSats,
+            seenAmountSats: seen,
+          },
+          maxPending: LNURL_LOOKUP_LIMITS.maxPending,
+        },
+      ]);
+    }
+    const address = row({
+      kind: 'lightningAddress',
+      address: 'bob@api.dfx.swiss',
+      status: 'failed',
+      errorCode: 'refused',
+      resolvedAt: new Date(),
+    });
+    const { store, creates } = fakeStore([address]);
+    await new LnurlLookupService(store, PRD).renew(ACCOUNT, ID);
+    expect(creates[0].lookup).toMatchObject({ kind: 'lightningAddress', address: 'bob@api.dfx.swiss' });
+  });
+
+  it('answers a pending lookup as it is instead of renewing it, and refuses an unknown one or one over the cap', async () => {
+    const pending = fakeStore([row()]);
+    await expect(new LnurlLookupService(pending.store, PRD).renew(ACCOUNT, ID)).resolves.toEqual(lookupView(row()));
+    expect(pending.creates).toEqual([]);
+    expect(await refusal(new LnurlLookupService(fakeStore([undefined]).store, PRD).renew(ACCOUNT, ID))).toEqual({
+      status: 404,
+      code: 'LnurlLookupNotFound',
+    });
+    const full = fakeStore([row({ status: 'failed', errorCode: 'refused', resolvedAt: new Date() })], null);
+    expect(await refusal(new LnurlLookupService(full.store, PRD).renew(ACCOUNT, ID))).toEqual({
+      status: 429,
+      code: 'LnurlLookupTooMany',
+    });
+  });
+
   it('answers 404 LnurlLookupNotFound for an unknown lookup or one of another account', async () => {
     const { store } = fakeStore([undefined]);
     expect(await refusal(new LnurlLookupService(store, PRD).lookup(ACCOUNT, ID))).toEqual({

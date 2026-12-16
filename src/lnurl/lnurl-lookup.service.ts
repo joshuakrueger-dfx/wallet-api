@@ -80,6 +80,37 @@ export class LnurlLookupService {
   }
 
   /**
+   * Looks a resolved lookup up again (the invoice or the quote ran out before the payment was signed): a new lookup of
+   * the same target and chosen amount, with the amount the user saw (the old invoice's, else the old amount the user
+   * saw), so a merchant who changed the amount meanwhile ends the new lookup `amountChanged`, never a silent new amount.
+   * A pending lookup is answered as it is. 404 `LnurlLookupNotFound`, 429 `LnurlLookupTooMany` as for a new lookup.
+   */
+  async renew(accountId: string, id: string) {
+    const old = await this.store.lookup(accountId, id);
+    if (!old) {
+      throw walletError(404, 'LnurlLookupNotFound');
+    }
+    if (old.status === 'pending') {
+      return lookupView(old);
+    }
+    const row = await this.store.create(
+      accountId,
+      {
+        kind: old.kind,
+        target: old.target,
+        address: old.address,
+        amountSats: old.amountSats,
+        seenAmountSats: old.offer?.invoice?.amountSats ?? old.seenAmountSats,
+      },
+      LNURL_LOOKUP_LIMITS.maxPending,
+    );
+    if (!row) {
+      throw walletError(429, 'LnurlLookupTooMany');
+    }
+    return lookupView(row);
+  }
+
+  /**
    * The lookup of the account; with `waitSeconds` (at most `maxWaitSeconds`), waits on the database while it is pending,
    * until the time is up or the client has gone. 404 `LnurlLookupNotFound` for an unknown id or another account's.
    */

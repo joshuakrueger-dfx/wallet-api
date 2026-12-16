@@ -439,6 +439,21 @@ describe('Spark routes while the spark family is on', () => {
     expect(service.renewSend).toHaveBeenCalledTimes(2);
   });
 
+  it('takes the id of a lookup instead of a destination, and a destination with it for the service to refuse', async () => {
+    const lookupId = '00000000-0000-4000-8000-0000000000d7';
+    let response = await request(baseUrl, 'POST', '/v1/wallet/spark/send', { lookupId });
+    expect(response.status).toBe(201);
+    expect(service.createSend).toHaveBeenLastCalledWith(ACCOUNT, { lookupId });
+    response = await request(baseUrl, 'POST', '/v1/wallet/spark/send', { lookupId, destination: 'lnbc1' });
+    expect(response.status).toBe(201);
+    expect(service.createSend).toHaveBeenLastCalledWith(ACCOUNT, { lookupId, destination: 'lnbc1' });
+    for (const body of [{ lookupId: 'not-a-uuid' }, { lookupId: 7 }, { lookupId, destination: '' }]) {
+      response = await request(baseUrl, 'POST', '/v1/wallet/spark/send', body);
+      expect(response.status).toBe(400);
+    }
+    expect(service.createSend).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['a request id that is no UUID', { destination: 'x', clientRequestId: 'payment-1' }],
     ['a request id that is a number', { destination: 'x', clientRequestId: 1 }],

@@ -23,6 +23,7 @@ import {
   SparkStore,
   isOpenIdentityConflict,
 } from '../../src/spark/spark.store';
+import { SPARK_SEND_LOOKUP_COLUMNS } from '../../src/migrations/1799200000000-SparkSendLookup';
 import { VALID_SPARK_ADDRESS } from '../spark-address.fixtures';
 import { freshSchema, testDatabaseUrl } from '../sync/support/database';
 
@@ -357,7 +358,14 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       expect(privileges).toEqual([
         {
           privilege: 'INSERT',
-          columns: ['amount_sats', 'destination', 'wallet_account_id', ...SPARK_SEND_RENEW_API_INSERT].sort(),
+          columns: [
+            'amount_sats',
+            'destination',
+            'wallet_account_id',
+            ...SPARK_SEND_RENEW_API_INSERT,
+            // The lookup of a send of a scanned link (migration SparkSendLookup, test/spark/spark-send-lookup.db-spec.ts).
+            ...SPARK_SEND_LOOKUP_COLUMNS,
+          ].sort(),
         },
         {
           privilege: 'UPDATE',

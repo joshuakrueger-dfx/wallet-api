@@ -116,6 +116,13 @@ export class LnurlLookupController {
     return this.lookups.create(request.walletAccountId as string, dto);
   }
 
+  /** No body: looks the lookup up again with the amount the user saw (renewal of a send whose invoice ran out). */
+  @Post(':id/renew')
+  renew(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
+    this.limiter.take(request.walletAccountId as string);
+    return this.lookups.renew(request.walletAccountId as string, id);
+  }
+
   @Get(':id')
   lookup(
     @Req() request: AuthenticatedRequest,

@@ -173,6 +173,19 @@ export const WALLET_ERROR_CATALOG: Readonly<Record<string, WalletErrorEntry>> = 
     userMessage: 'This payment request is not known. Please scan it again.',
     retryable: false,
   },
+  // A Spark send of a lookup (`POST /v1/wallet/spark/send` with `lookupId`).
+  LnurlLookupNotReady: {
+    userMessage: 'This payment request is still being looked up. Please wait a moment.',
+    retryable: true,
+  },
+  LnurlLookupFailed: {
+    userMessage: 'This payment request cannot be paid. Nothing left your wallet. Please scan it again.',
+    retryable: false,
+  },
+  SparkLookupConflict: {
+    userMessage: 'This payment names a destination and a payment request. Please start the payment again.',
+    retryable: false,
+  },
   DestinationIsOwnAddress: {
     userMessage: 'This is an address of your own wallet.',
     retryable: false,

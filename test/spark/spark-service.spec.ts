@@ -67,6 +67,7 @@ function fakeStore(): FakeStore {
     sendByClientRequest: jest.fn(async () => undefined),
     unsettledSendTo: jest.fn(async () => undefined),
     quote: jest.fn(async () => undefined),
+    lnurlLookup: jest.fn(async () => undefined),
   };
 }
 
@@ -125,6 +126,7 @@ const sendRow = {
   amountSats: 1000,
   clientRequestId: null,
   fiat: null,
+  lnurl: null,
   status: 'prepared',
   package: { type: 'transfer' },
   signContext: { purpose: 'send', leaves: [{ leafId: 'a' }] },
@@ -518,13 +520,13 @@ describe('SparkService payments, receive and send', () => {
     });
     expect(store.createSend).toHaveBeenCalledWith(
       ACCOUNT,
-      { destination: BOLT11_INVOICE, amountSats: null, clientRequestId: null, fiat: null },
+      { destination: BOLT11_INVOICE, amountSats: null, clientRequestId: null, fiat: null, lnurl: null },
       SPARK_LIMITS.maxOpenRequests,
     );
     await service.createSend(ACCOUNT, { destination: VALID_SPARK_ADDRESS, amountSats: 5 });
     expect(store.createSend).toHaveBeenLastCalledWith(
       ACCOUNT,
-      { destination: VALID_SPARK_ADDRESS, amountSats: 5, clientRequestId: null, fiat: null },
+      { destination: VALID_SPARK_ADDRESS, amountSats: 5, clientRequestId: null, fiat: null, lnurl: null },
       SPARK_LIMITS.maxOpenRequests,
     );
     // Without a request id nothing is looked up, and without a fiat amount no price is read.
@@ -582,6 +584,7 @@ describe('SparkService payments, receive and send', () => {
       amountSats: 1000,
       amountFiat: null,
       rate: null,
+      lnurl: null,
       clientRequestId: null,
       status: 'prepared',
       package: { type: 'transfer' },
@@ -660,7 +663,7 @@ describe('SparkService payments, receive and send', () => {
       expect(store.sendByClientRequest).toHaveBeenCalledWith(ACCOUNT, REQUEST_ID);
       expect(store.createSend).toHaveBeenCalledWith(
         ACCOUNT,
-        { destination: VALID_SPARK_ADDRESS, amountSats: 5, clientRequestId: REQUEST_ID, fiat: null },
+        { destination: VALID_SPARK_ADDRESS, amountSats: 5, clientRequestId: REQUEST_ID, fiat: null, lnurl: null },
         SPARK_LIMITS.maxOpenRequests,
       );
     });
@@ -777,7 +780,7 @@ describe('SparkService payments, receive and send', () => {
       // 10.50 / 72514.31 BTC = 14479.9... sats: 14480 cover the amount, 14479 would not.
       expect(store.createSend).toHaveBeenCalledWith(
         ACCOUNT,
-        { destination: VALID_SPARK_ADDRESS, amountSats: 14_480, clientRequestId: null, fiat },
+        { destination: VALID_SPARK_ADDRESS, amountSats: 14_480, clientRequestId: null, fiat, lnurl: null },
         SPARK_LIMITS.maxOpenRequests,
       );
     });
