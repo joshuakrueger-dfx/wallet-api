@@ -6,7 +6,10 @@ import { SessionGuard } from '../../src/auth/session.guard';
 import { MAINNET_PARAMS, REGTEST_PARAMS, TESTNET_PARAMS } from '../../src/bitcoin/bitcoin-network';
 import { WALLET_ERROR_CATALOG } from '../../src/common/wallet-error-catalog';
 import { WalletExceptionFilter } from '../../src/common/wallet-exception.filter';
+import { createLnurlHostList } from '../../src/config/config.module';
+import { LNURL_LOCAL_ORIGINS_VARIABLE, LnurlHostList } from '../../src/config/lnurl-hosts';
 import { WalletFamilies } from '../../src/config/wallet-families';
+import { WalletLookups } from '../../src/config/wallet-lookups';
 import { WalletFeatureGuard } from '../../src/config/wallet-feature.guard';
 import { WalletFeatures } from '../../src/config/wallet-features';
 import {
@@ -19,6 +22,7 @@ import { DestinationController } from '../../src/destination/destination.control
 import { DestinationModule } from '../../src/destination/destination.module';
 import { DestinationService } from '../../src/destination/destination.service';
 import { isolatedConfig, p2wpkh, walletCode } from '../bitcoin-fixtures';
+import { encodeLnurl } from '../lnurl/lnurl.fixtures';
 import { VALID_SPARK_ADDRESS } from '../spark-address.fixtures';
 import { BOLT11_SPEC, BOLT11_TIMESTAMP, bolt11Invoice } from '../spark/bolt11.fixtures';
 import { allFamiliesOn, launchFamilies } from '../wallet-families.fixtures';
@@ -28,14 +32,33 @@ const ACCOUNT = '00000000-0000-4000-8000-0000000000d1';
 const ADDRESS = p2wpkh(1, MAINNET_PARAMS);
 const PATH = '/v1/wallet/destination';
 
-async function start(options: { enabled?: boolean; families?: WalletFamilies; environment?: string } = {}) {
+async function start(
+  options: {
+    enabled?: boolean;
+    families?: WalletFamilies;
+    environment?: string;
+    lnurl?: boolean;
+    localOrigins?: string;
+  } = {},
+) {
   const accounts = { requireAccountId: jest.fn(async () => ACCOUNT) };
+  const config = isolatedConfig({
+    ENVIRONMENT: options.environment ?? 'loc',
+    ...(options.localOrigins ? { [LNURL_LOCAL_ORIGINS_VARIABLE]: options.localOrigins } : {}),
+  });
+  // The lookup accepts only `false` until its lookup table exists (src/config/wallet-lookups.ts), so the position `on`
+  // is a stand-in with the same method.
+  const lookups = options.lnurl
+    ? ({ isEnabled: (lookup: string) => lookup === 'lnurl' } as unknown as WalletLookups)
+    : new WalletLookups({ lnurl: false, ens: false });
   const moduleRef = await Test.createTestingModule({
     controllers: [DestinationController],
     providers: [
       { provide: WalletFeatures, useValue: featuresWith({ destinationCheck: options.enabled ?? true }) },
       { provide: WalletFamilies, useValue: options.families ?? allFamiliesOn() },
-      { provide: ConfigService, useValue: isolatedConfig({ ENVIRONMENT: options.environment ?? 'loc' }) },
+      { provide: WalletLookups, useValue: lookups },
+      { provide: LnurlHostList, inject: [ConfigService], useFactory: createLnurlHostList },
+      { provide: ConfigService, useValue: config },
       { provide: SessionAccountService, useValue: accounts },
       DestinationService,
       DestinationLimiter,
@@ -111,6 +134,32 @@ describe('POST /v1/wallet/destination', () => {
       });
     } finally {
       await app.close();
+    }
+  });
+
+  it('refuses an LNURL while the lookup is off and answers one of a listed host while it is on', async () => {
+    const link = 'https://api.dfx.swiss/v1/lnurlp/pl_abc';
+    const local = 'http://localhost:3000/v1/lnurlp/pl_abc';
+    const off = await start({ environment: 'prd' });
+    const on = await start({ environment: 'prd', lnurl: true });
+    const loc = await start({ lnurl: true, localOrigins: 'http://localhost:3000=http://api:3000' });
+    try {
+      const refused = await off.post({ input: encodeLnurl(link) });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ code: 'DestinationUnsupported' });
+      const answered = await on.post({ input: link });
+      expect(answered.status).toBe(200);
+      expect(await answered.json()).toEqual({ kind: 'lnurlPay', family: 'spark', normalized: link });
+      // The host list is the environment's: the local origin only on loc with its variable, prd's host not on loc.
+      expect((await on.post({ input: local })).status).toBe(400);
+      expect(await (await loc.post({ input: local })).json()).toEqual({
+        kind: 'lnurlPay',
+        family: 'spark',
+        normalized: local,
+      });
+      expect(await (await loc.post({ input: link })).json()).toMatchObject({ code: 'DestinationUnsupported' });
+    } finally {
+      await Promise.all([off.app.close(), on.app.close(), loc.app.close()]);
     }
   });
 

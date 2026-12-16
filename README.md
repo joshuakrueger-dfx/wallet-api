@@ -657,8 +657,8 @@ Response 200, `sends` always present (empty when there is none), each entry exac
 `POST /v1/wallet/destination` tells the wallet's one send field what it was given: the raw text of a QR code, a paste
 or a manual entry. The app sends the text as it is and shows what the answer says; it decodes nothing itself
 (section "Where the logic lives"). The route decodes its input and reads the family switches. It reaches no other
-service and reads no table besides the session: an LNURL or a Lightning address would need a lookup at a third-party
-server and is refused, never looked up ([docs/architecture-rule.md](docs/architecture-rule.md)).
+service and reads no table besides the session: an LNURL or a Lightning address needs a lookup at another server, which
+only the sync service makes; this route never looks one up ([docs/architecture-rule.md](docs/architecture-rule.md)).
 
 The route is behind the feature switch `destinationCheck` of `walletFeatures` (`src/config/environments/<env>.ts`;
 `GET /v1/wallet/config` answers it under `features`):
@@ -706,7 +706,7 @@ Response 200 (the route stores nothing, so it does not answer 201):
 
 | Field           | Type    | Present                                                                  | Meaning                                                                                                                                                                        |
 | --------------- | ------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `kind`          | string  | always                                                                   | `bolt11`, `sparkAddress`, or `bitcoinAddress`                                                                                                                                  |
+| `kind`          | string  | always                                                                   | `bolt11`, `sparkAddress`, `bitcoinAddress`, and while the lookup `lnurl` is on `lnurlPay` or `lightningAddress`                                                                |
 | `family`        | string  | always                                                                   | the wallet family that pays it: `spark` for `bolt11` and `sparkAddress`, `bitcoin` else                                                                                        |
 | `normalized`    | string  | always                                                                   | the destination as the send routes take it: the invoice in lower case without a prefix, the Spark address, or the Bitcoin address in its canonical form (bech32 in lower case) |
 | `blockchain`    | string  | for `bitcoinAddress`                                                     | the blockchain id for `/v1/wallet/bitcoin/:blockchain/prepare`: the request's, or `Bitcoin`                                                                                    |
@@ -714,14 +714,16 @@ Response 200 (the route stores nothing, so it does not answer 201):
 | `amountSource`  | string  | with `amountSats`                                                        | `invoice`: the amount the BOLT11 invoice carries; `uri`: the `amount` of a BIP-21 URI                                                                                          |
 | `uriAmountSats` | integer | for `bolt11` from a BIP-21 URI whose `amount` differs from the invoice's | the `amount` of the URI, in sats; `amountSats` is the invoice's                                                                                                                |
 | `expiresAt`     | string  | for `bolt11`                                                             | when the invoice expires, ISO 8601                                                                                                                                             |
+| `address`       | string  | for `lightningAddress`                                                   | the Lightning address in lower case                                                                                                                                            |
 
 What the input can be:
 
 - **A BOLT11 invoice** of Bitcoin mainnet (`lnbc...`), in all lower or all upper case, with or without the prefix
   `lightning:` (any letter case): `kind` `bolt11`. The decoder (`src/spark/bolt11.ts`) is pure and checks the form
   only: the bech32 checksum, the prefix, the amount, and that the tagged fields fill the data between the timestamp and
-  the signature exactly. It verifies no signature and asks for no field (payment hash, payment secret, features); the
-  SDK in the sync service does that when it prepares the payment, so an invoice this route accepts can still fail
+  the signature exactly. It verifies no signature and asks for no field (payment secret, features; it reads the
+  payment hash and the description hash for the LNURL checks of the sync service but requires neither); the SDK in
+  the sync service does that when it prepares the payment, so an invoice this route accepts can still fail
   there. `amountSats` is the invoice's amount; an invoice without an amount has none. BOLT11 counts millisatoshi: an
   amount that is no whole number of sats is rounded up to the next sat (1500 millisatoshi answer 2). `expiresAt` is
   the invoice's timestamp plus its expiry field `x` (the first one), 3600 seconds without one; an expiry of more than
@@ -730,6 +732,15 @@ What the input can be:
   without the prefix `lightning:`: `kind` `sparkAddress`, never with an amount.
 - **A Bitcoin address** on the network of `blockchain` (P2PKH, P2SH, P2WPKH, P2WSH, or P2TR): `kind`
   `bitcoinAddress`.
+- **An LNURL-pay or a Lightning address of a listed host**, only while the lookup `lnurl` of `walletLookups` is on
+  (until its lookup table exists it accepts only `false`, section "Lookups"): an LNURL (`lnurl1...`, with or without
+  `lightning:`), an `lnurlp://` URI, a link with an LNURL in its `lightning` parameter (the DFX payment page
+  `https://app.dfx.swiss/pl?lightning=LNURL1...`), a DFX API payment-link URL (`/v1/lnurlp/<id>`, `/v1/plp`,
+  `/v1/paymentLink/payment`): `kind` `lnurlPay`; `name@domain`: `kind` `lightningAddress` with `address`. `normalized`
+  is the URL of the pay request; the sync service resolves it (src/sync/lnurl/lnurl-resolver.ts). The host must be on
+  the fixed list of the environment (`src/config/lnurl-hosts.ts`, [docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md),
+  section 4); every other host answers `DestinationUnsupported`, as do LNURL-withdraw, -auth and -channel. While the
+  lookup is off every LNURL and Lightning address answers `DestinationUnsupported` as below.
 - **A BIP-21 URI**, `bitcoin:<address>?amount=<BTC>&lightning=<invoice>`; the scheme and the parameter names in any
   letter case, values percent-decoded, unknown parameters ignored. When it carries a `lightning` invoice that a send
   can still pay (a mainnet BOLT11 invoice that has not expired) and the spark family is on, the answer is that invoice
@@ -757,13 +768,13 @@ Errors, besides `WalletFeatureDisabled`, the session codes, `BadRequest`, and `E
 the catalog `src/common/wallet-error-catalog.ts`, so the answer adds `userMessage` and `retryable` (section "Bitcoin
 on-chain"):
 
-| Code                      | Status | When                                                                                                                                                                                                                                                                                                 |
-| ------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DestinationUnrecognized` | 400    | the text is none of the above, or a BIP-21 URI that is malformed (an `amount` that is no exact number of sats, `amount` or `lightning` given twice, a value that cannot be percent-decoded, an address that is none)                                                                                 |
-| `DestinationUnsupported`  | 400    | recognised but not offered: an LNURL (`lnurl1...`, or a URI with the scheme `lnurlp`, `lnurlw`, `lnurlc`, or `keyauth`), a Lightning address (`name@domain`), a BOLT11 invoice or Spark address while `spark` is off, a Bitcoin address while `bitcoin` is off, a BIP-21 URI with a `req-` parameter |
-| `DestinationOtherNetwork` | 400    | a BOLT11 invoice of testnet, signet, or regtest (`lntb`, `lntbs`, `lnbcrt`), a Spark address of a test network (`sparkt`, `sparks`, `sparkrt`, `sparkl`), or a Bitcoin address that is valid on another Bitcoin network than `blockchain`                                                            |
-| `DestinationExpired`      | 400    | a mainnet BOLT11 invoice whose `expiresAt` is not in the future                                                                                                                                                                                                                                      |
-| `DestinationRateLimited`  | 429    | the account used its 60 requests of the last minute                                                                                                                                                                                                                                                  |
+| Code                      | Status | When                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DestinationUnrecognized` | 400    | the text is none of the above, or a BIP-21 URI that is malformed (an `amount` that is no exact number of sats, `amount` or `lightning` given twice, a value that cannot be percent-decoded, an address that is none)                                                                                                                                                                                                                 |
+| `DestinationUnsupported`  | 400    | recognised but not offered: an LNURL (`lnurl1...`, or a URI with the scheme `lnurlp`, `lnurlw`, `lnurlc`, or `keyauth`) or a Lightning address (`name@domain`) while the lookup `lnurl` is off; while it is on, LNURL-withdraw, -auth and -channel and a target of a host that is not listed; a BOLT11 invoice or Spark address while `spark` is off, a Bitcoin address while `bitcoin` is off, a BIP-21 URI with a `req-` parameter |
+| `DestinationOtherNetwork` | 400    | a BOLT11 invoice of testnet, signet, or regtest (`lntb`, `lntbs`, `lnbcrt`), a Spark address of a test network (`sparkt`, `sparks`, `sparkrt`, `sparkl`), or a Bitcoin address that is valid on another Bitcoin network than `blockchain`                                                                                                                                                                                            |
+| `DestinationExpired`      | 400    | a mainnet BOLT11 invoice whose `expiresAt` is not in the future                                                                                                                                                                                                                                                                                                                                                                      |
+| `DestinationRateLimited`  | 429    | the account used its 60 requests of the last minute                                                                                                                                                                                                                                                                                                                                                                                  |
 
 The order of the checks for a Spark destination is: family off (`DestinationUnsupported`), other network
 (`DestinationOtherNetwork`), expired (`DestinationExpired`); for a Bitcoin address: no address at all

@@ -31,7 +31,7 @@ export class DestinationRequestDto {
 }
 
 export class DestinationDto {
-  @ApiProperty({ enum: ['bolt11', 'sparkAddress', 'bitcoinAddress'] })
+  @ApiProperty({ enum: ['bolt11', 'sparkAddress', 'bitcoinAddress', 'lnurlPay', 'lightningAddress'] })
   kind: string;
 
   @ApiProperty({ enum: ['spark', 'bitcoin'], description: 'The wallet family that pays the destination.' })
@@ -59,4 +59,7 @@ export class DestinationDto {
 
   @ApiPropertyOptional({ description: 'For an invoice: when it expires, ISO 8601.' })
   expiresAt?: string;
+
+  @ApiPropertyOptional({ description: 'For a Lightning address: the address in lower case.' })
+  address?: string;
 }

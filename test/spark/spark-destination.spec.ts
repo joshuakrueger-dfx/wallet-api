@@ -5,6 +5,7 @@ import {
   BOLT11_INVOICE,
   BOLT11_SPEC,
   BOLT11_SPEC_INVALID,
+  SPEC_PAYMENT_HASH,
   bech32String,
   bolt11Invoice,
   expiryField,
@@ -90,6 +91,8 @@ describe('Spark input of any network', () => {
         amountMsat: 250_000_000n,
         timestamp: 1496314658,
         expirySeconds: 60,
+        paymentHash: SPEC_PAYMENT_HASH,
+        descriptionHash: null,
       },
     });
     for (const [hrp, name] of [

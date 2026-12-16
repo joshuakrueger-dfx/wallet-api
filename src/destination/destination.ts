@@ -1,5 +1,7 @@
 import { BitcoinNetwork, readDestination } from '../bitcoin/bitcoin-network';
 import { WalletErrors } from '../common/wallet-error';
+import { LnurlHostList } from '../config/lnurl-hosts';
+import { readLnurlTarget } from '../lnurl/lnurl-target';
 import { bolt11AmountSats, bolt11ExpiresAt } from '../spark/bolt11';
 import { SparkInput, readSparkInput } from '../spark/spark-destination';
 import { sparkNetwork } from '../spark/spark-network';
@@ -11,7 +13,11 @@ import { isBip21, parseBip21 } from './bip21';
  * `POST /v1/wallet/spark/send`, `readDestination` of `POST /v1/wallet/bitcoin/:blockchain/prepare`.
  */
 export type DestinationAnswer = {
-  kind: 'bolt11' | 'sparkAddress' | 'bitcoinAddress';
+  /**
+   * `lnurlPay` (an LNURL-pay, also a DFX payment link) and `lightningAddress` need a lookup through the sync service
+   * before they can be paid; only while the lookup `lnurl` is on and their host is listed (docs/spark-scan-to-pay.md).
+   */
+  kind: 'bolt11' | 'sparkAddress' | 'bitcoinAddress' | 'lnurlPay' | 'lightningAddress';
   /** The wallet family that pays it. */
   family: 'spark' | 'bitcoin';
   /** The destination as the send routes take it: the invoice in lower case, the address in its canonical form. */
@@ -33,11 +39,18 @@ export type DestinationAnswer = {
   uriAmountSats?: number;
   /** For an invoice: when it expires, ISO 8601. */
   expiresAt?: string;
+  /** For a Lightning address: the address in lower case. */
+  address?: string;
 };
 
 export type DestinationContext = {
   /** The switches of the two families a destination can belong to. */
   families: { bitcoin: boolean; spark: boolean };
+  /**
+   * The LNURL lookup: off (absent or `enabled` false) every LNURL and Lightning address is refused as before stage 2;
+   * on, an LNURL-pay or Lightning address of a listed host is answered for a lookup.
+   */
+  lnurl?: { enabled: boolean; hosts: LnurlHostList };
   /** The Bitcoin network the wallet pays on. */
   network: BitcoinNetwork;
   /** The time an invoice's expiry is compared with, Unix milliseconds. */
@@ -104,13 +117,46 @@ function bitcoinAnswer(text: string, amountSats: number | null, context: Destina
   };
 }
 
-/** Everything but a BIP-21 URI: a Spark address or invoice, something the wallet only recognises, a Bitcoin address. */
+/**
+ * An LNURL target while the lookup is on: LNURL-withdraw, -auth and -channel are refused as unsupported (owner
+ * decision), a broken LNURL as unrecognised, a target of a host that is not listed or while spark is off as
+ * unsupported. Undefined for text in no LNURL form.
+ */
+function lnurlAnswer(
+  text: string,
+  lnurl: { hosts: LnurlHostList },
+  context: DestinationContext,
+): DestinationAnswer | undefined {
+  const read = readLnurlTarget(text);
+  if (!read) {
+    return undefined;
+  }
+  if ('refused' in read) {
+    throw read.refused === 'notPay' ? WalletErrors.destinationUnsupported() : WalletErrors.destinationUnrecognized();
+  }
+  if (!context.families.spark || !lnurl.hosts.listed(read.target.url)) {
+    throw WalletErrors.destinationUnsupported();
+  }
+  return {
+    kind: read.target.kind,
+    family: 'spark',
+    normalized: read.target.url.toString(),
+    ...(read.target.address ? { address: read.target.address } : {}),
+  };
+}
+
+/** Everything but a BIP-21 URI: a Spark address or invoice, an LNURL target, a Bitcoin address. */
 function plainAnswer(text: string, amountSats: number | null, context: DestinationContext): DestinationAnswer {
   const spark = readSparkInput(text);
   if (spark) {
     return sparkAnswer(spark, context);
   }
-  if (isLookup(text)) {
+  if (context.lnurl?.enabled) {
+    const answer = lnurlAnswer(text, context.lnurl, context);
+    if (answer) {
+      return answer;
+    }
+  } else if (isLookup(text)) {
     throw WalletErrors.destinationUnsupported();
   }
   return bitcoinAnswer(text, amountSats, context);

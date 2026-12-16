@@ -5,10 +5,12 @@ import {
   TESTNET_PARAMS,
   decodeDestination,
 } from '../../src/bitcoin/bitcoin-network';
+import { LnurlHostList } from '../../src/config/lnurl-hosts';
 import { DestinationContext, classifyDestination } from '../../src/destination/destination';
 import { classifySparkDestination } from '../../src/spark/spark-destination';
 import { p2pkh, p2shP2wpkh, p2tr, p2wpkh, walletCode } from '../bitcoin-fixtures';
 import { KEY_G, VALID_SPARK_ADDRESS, encodeSpark, sparkPayload } from '../spark-address.fixtures';
+import { encodeLnurl } from '../lnurl/lnurl.fixtures';
 import { BOLT11_SPEC, BOLT11_TIMESTAMP, bech32String, bolt11Invoice, expiryField } from '../spark/bolt11.fixtures';
 
 const NOW = (BOLT11_TIMESTAMP + 600) * 1000;
@@ -367,5 +369,70 @@ describe('a BIP-21 URI', () => {
     ['a slash form', `bitcoin://${ADDRESS}`],
   ])('answers 400 DestinationUnrecognized for a URI with %s', (_label, uri) => {
     expect(refusal(uri)).toEqual(UNRECOGNIZED);
+  });
+});
+
+describe('LNURL targets while the lookup is on (docs/spark-scan-to-pay.md)', () => {
+  const hosts = LnurlHostList.forEnvironment('prd', undefined);
+  const on = (overrides: Partial<DestinationContext> = {}) =>
+    context({ lnurl: { enabled: true, hosts }, ...overrides });
+  const link = 'https://api.dfx.swiss/v1/lnurlp/pl_8sJ2Kd9fQ1';
+
+  it('answers an LNURL-pay of a listed host for a lookup, in every form the scan can bring', () => {
+    const expected = { kind: 'lnurlPay', family: 'spark', normalized: link };
+    for (const input of [
+      encodeLnurl(link),
+      `lightning:${encodeLnurl(link).toLowerCase()}`,
+      `https://app.dfx.swiss/pl?lightning=${encodeLnurl(link)}`,
+      link,
+      'lnurlp://api.dfx.swiss/v1/lnurlp/pl_8sJ2Kd9fQ1',
+    ]) {
+      expect(classifyDestination(input, on())).toEqual(expected);
+    }
+    expect(classifyDestination('Bob@API.dfx.swiss', on())).toEqual({
+      kind: 'lightningAddress',
+      family: 'spark',
+      normalized: 'https://api.dfx.swiss/.well-known/lnurlp/bob',
+      address: 'bob@api.dfx.swiss',
+    });
+  });
+
+  it('refuses a target of a host that is not listed as unsupported', () => {
+    for (const input of [
+      encodeLnurl('https://evil.example/lnurlp/x'),
+      'alice@lightning.example',
+      encodeLnurl('https://dev.api.dfx.swiss/v1/lnurlp/pl_1'),
+      encodeLnurl('http://api.dfx.swiss/v1/lnurlp/pl_1'),
+      'https://evil.example/v1/plp?r=x',
+    ]) {
+      expect(refusal(input, on())).toEqual(UNSUPPORTED);
+    }
+  });
+
+  it('refuses LNURL-withdraw, -auth and -channel as unsupported, also of a listed host', () => {
+    for (const input of [
+      'lnurlw://api.dfx.swiss/withdraw?k1=abc',
+      encodeLnurl('https://api.dfx.swiss/w?tag=withdrawRequest&k1=00'),
+      'keyauth://api.dfx.swiss/auth?k1=abc',
+      'lnurlc://api.dfx.swiss/channel',
+    ]) {
+      expect(refusal(input, on())).toEqual(UNSUPPORTED);
+    }
+  });
+
+  it('refuses a broken LNURL as unrecognised and a target while spark is off as unsupported', () => {
+    expect(refusal(`lnurl1${'dp68gurn8ghj7'.repeat(8)}`, on())).toEqual(UNRECOGNIZED);
+    expect(refusal(encodeLnurl(link), on({ families: { bitcoin: true, spark: false } }))).toEqual(UNSUPPORTED);
+  });
+
+  it('refuses every LNURL as before while the lookup is off', () => {
+    expect(refusal(encodeLnurl(link), context({ lnurl: { enabled: false, hosts } }))).toEqual(UNSUPPORTED);
+    expect(refusal(link, context({ lnurl: { enabled: false, hosts } }))).toEqual(UNRECOGNIZED);
+  });
+
+  it('still answers the other destinations while it is on', () => {
+    expect(classifyDestination(ADDRESS, on())).toMatchObject({ kind: 'bitcoinAddress' });
+    expect(classifyDestination(INVOICE, on())).toMatchObject({ kind: 'bolt11' });
+    expect(refusal('hello', on())).toEqual(UNRECOGNIZED);
   });
 });

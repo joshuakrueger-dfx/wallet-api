@@ -55,6 +55,27 @@ export function fieldWords(field: Bolt11Field): number[] {
   return [CHARSET.indexOf(field.tag), ...numberWords(field.words.length, 2), ...field.words];
 }
 
+/** A 256-bit hash (64 hex digits) as the 52 words of a `p` or `h` field (four zero bits of padding). */
+export function hashWords(hex: string): number[] {
+  let bits = BigInt(`0x${hex}`) << 4n;
+  const words: number[] = [];
+  for (let index = 0; index < 52; index++) {
+    words.unshift(Number(bits & 31n));
+    bits >>= 5n;
+  }
+  return words;
+}
+
+/** The field `tag` (`p` payment hash, `h` description hash) carrying `hex`. */
+export function hashField(tag: 'p' | 'h', hex: string): Bolt11Field {
+  return { tag, words: hashWords(hex) };
+}
+
+/** The payment hash of the examples of the specification. */
+export const SPEC_PAYMENT_HASH = '0001020304050607080900010203040506070809000102030405060708090102';
+/** The description hash of the specification's `hashed` example: SHA-256 of its long description. */
+export const SPEC_DESCRIPTION_HASH = '3925b6f67e2c340036ed12093dd44e0368df1b6ea26c53dbe4811f58fd5db8c1';
+
 /** The expiry field `x` for `seconds`, in `length` words. */
 export function expiryField(seconds: number, length = 4): Bolt11Field {
   return { tag: 'x', words: numberWords(seconds, length) };

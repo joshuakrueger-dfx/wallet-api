@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   BOLT11_DEFAULT_EXPIRY_SECONDS,
   BOLT11_MAX_EXPIRY_SECONDS,
@@ -12,9 +13,13 @@ import {
   BOLT11_SPEC_INVALID,
   BOLT11_SPEC_NO_SECRET,
   BOLT11_TIMESTAMP,
+  SPEC_DESCRIPTION_HASH,
+  SPEC_PAYMENT_HASH,
   bech32String,
   bolt11Invoice,
   expiryField,
+  hashField,
+  hashWords,
   numberWords,
 } from './bolt11.fixtures';
 
@@ -37,6 +42,8 @@ describe('the BOLT11 decoder on the examples of the specification', () => {
       amountMsat: null,
       timestamp: SPEC_TIMESTAMP,
       expirySeconds: 3600,
+      paymentHash: SPEC_PAYMENT_HASH,
+      descriptionHash: null,
     });
     expect(BOLT11_DEFAULT_EXPIRY_SECONDS).toBe(3600);
     expect(bolt11AmountSats(invoice)).toBeNull();
@@ -67,6 +74,23 @@ describe('the BOLT11 decoder on the examples of the specification', () => {
     expect(decoded(BOLT11_SPEC.ignoredFields)).toMatchObject({ amountMsat: 2_500_000_000n, expirySeconds: 3600 });
   });
 
+  it('reads the payment hash and the description hash', () => {
+    expect(decoded(BOLT11_SPEC.hashed)).toMatchObject({
+      paymentHash: SPEC_PAYMENT_HASH,
+      descriptionHash: SPEC_DESCRIPTION_HASH,
+    });
+    // The description hash is the SHA-256 of the description the specification names.
+    const description =
+      'One piece of chocolate cake, one icecream cone, one pickle, one slice of swiss cheese, one slice of salami, one lollypop, one piece of cherry pie, one sausage, one cupcake, and one slice of watermelon';
+    expect(createHash('sha256').update(description).digest('hex')).toBe(SPEC_DESCRIPTION_HASH);
+    // The testnet example has its `h` field before its `p` field.
+    expect(decoded(BOLT11_SPEC.testnet)).toMatchObject({
+      paymentHash: SPEC_PAYMENT_HASH,
+      descriptionHash: SPEC_DESCRIPTION_HASH,
+    });
+    expect(decoded(BOLT11_SPEC.coffee).descriptionHash).toBeNull();
+  });
+
   it.each(Object.entries(BOLT11_SPEC_INVALID))('refuses the invalid example %s', (_name, invoice) => {
     expect(decodeBolt11(invoice)).toBeUndefined();
   });
@@ -84,8 +108,37 @@ describe('the BOLT11 decoder', () => {
       amountMsat: 1_000_000n,
       timestamp: BOLT11_TIMESTAMP,
       expirySeconds: 3600,
+      paymentHash: null,
+      descriptionHash: null,
     });
     expect(decoded(BOLT11_INVOICE).prefix).toBe('lnbc');
+  });
+
+  it('reads the first payment and description hash of 52 words and skips one of another length', () => {
+    const one = 'aa'.repeat(32);
+    const two = 'bb'.repeat(32);
+    const invoice = decoded(
+      bolt11Invoice({
+        fields: [
+          { tag: 'p', words: hashWords(two).slice(0, 51) },
+          { tag: 'h', words: [...hashWords(two), 0] },
+          hashField('p', one),
+          hashField('h', two),
+          hashField('p', two),
+          hashField('h', one),
+        ],
+      }),
+    );
+    expect(invoice).toMatchObject({ paymentHash: one, descriptionHash: two });
+    // Leading zero bytes stay: the hash is always 64 hex digits.
+    const small = `${'00'.repeat(31)}01`;
+    expect(decoded(bolt11Invoice({ fields: [hashField('h', small)] })).descriptionHash).toBe(small);
+    // An expiry field does not count as a hash, and a hash field not as an expiry.
+    expect(decoded(bolt11Invoice({ fields: [expiryField(60), hashField('p', one)] }))).toMatchObject({
+      expirySeconds: 60,
+      paymentHash: one,
+      descriptionHash: null,
+    });
   });
 
   it.each([

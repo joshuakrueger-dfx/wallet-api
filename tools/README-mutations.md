@@ -19,6 +19,22 @@ fails.
 - `login-challenge.ts` (L01 to L03) and `claim-payload.ts` (K01 to K03): the checks the proxy signer forwards a login
   challenge and a claim message by.
 
+`tools/mutations-l.json` lists the variants of the LNURL rules of scan to pay
+([docs/spark-scan-to-pay.md](../docs/spark-scan-to-pay.md)), run against their own tests with
+`--tests test/lnurl,test/sync/lnurl,test/destination,test/spark`:
+
+- `lnurl-hosts.ts` (H01 to H09): the fixed host per environment, https and the default port only, no user info, the
+  local pairs only on `loc`, mapped with path and query, origins without a path;
+- `lnurl-client.ts` (N01 to N07): the mapped origin, no redirect, no credentials, 200 only, 4xx kept apart from 5xx,
+  the size limit, nothing sent to a host that is not listed;
+- `lnurl-target.ts` (T01 to T08): LNURL-withdraw, -auth and -channel, `lnurlp://` as https, the bech32 checksum and
+  padding, the Lightning-address path, only DFX payment-link URLs as plain URLs, the id of a callback;
+- `lnurl-resolver.ts` (R01 to R24): the choice of the Lightning method, the fixed amount, the quote's and the invoice's
+  expiry, the amount the user saw, the range of a chosen amount, the invoice's amount, description hash, network and
+  payment hash, the callback's origin and quote, LNURL errors, metadata, the meaning of a 404;
+- `bolt11.ts` (B01 to B03) and `destination.ts` (D01 to D04): the hash fields, and the host list, the spark and lookup
+  switches and the answer for LNURL-withdraw in the destination check.
+
 ## Run
 
 From the root of the repository, after `npm ci`:
@@ -27,7 +43,14 @@ From the root of the repository, after `npm ci`:
 node tools/mutate.mjs tools/mutations-p.json
 ```
 
-Options: `--out <file>` writes the results as JSON, `--tree <dir>` runs in another checkout, and ids after the file run
+and for the LNURL rules:
+
+```bash
+node tools/mutate.mjs tools/mutations-l.json --tests test/lnurl,test/sync/lnurl,test/destination,test/spark
+```
+
+Options: `--out <file>` writes the results as JSON, `--tree <dir>` runs in another checkout, `--tests <paths>` runs
+other tests than `test/sync/spark` (comma-separated), and ids after the file run
 only those mutations (`node tools/mutate.mjs tools/mutations-p.json P03 C17`). The runner first checks that the
 unchanged tests pass and restores every file it changed. It takes about seven minutes on eight cores.
 
