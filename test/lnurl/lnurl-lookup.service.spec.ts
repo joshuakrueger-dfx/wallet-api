@@ -1,0 +1,167 @@
+import { LnurlHostList } from '../../src/config/lnurl-hosts';
+import { LNURL_LOOKUP_LIMITS, LnurlLookupService, lookupView } from '../../src/lnurl/lnurl-lookup.service';
+import { LnurlLookupRow, LnurlLookupStore, NewLnurlLookup } from '../../src/lnurl/lnurl-lookup.store';
+import { walletCode } from '../bitcoin-fixtures';
+import { LINK, encodeLnurl } from './lnurl.fixtures';
+
+const ACCOUNT = '00000000-0000-4000-8000-0000000000e1';
+const ID = '00000000-0000-4000-8000-0000000000e2';
+
+function row(overrides: Partial<LnurlLookupRow> = {}): LnurlLookupRow {
+  return {
+    id: ID,
+    kind: 'lnurlPay',
+    target: LINK,
+    address: null,
+    amountSats: null,
+    seenAmountSats: null,
+    status: 'pending',
+    errorCode: null,
+    offer: null,
+    requestedAt: new Date('2026-12-16T10:00:00.000Z'),
+    resolvedAt: null,
+    ...overrides,
+  };
+}
+
+function fakeStore(rows: (LnurlLookupRow | undefined)[] = [], created: LnurlLookupRow | null = row()) {
+  const creates: { accountId: string; lookup: NewLnurlLookup; maxPending: number }[] = [];
+  const reads: [string, string][] = [];
+  const store = {
+    create: jest.fn(async (accountId: string, lookup: NewLnurlLookup, maxPending: number) => {
+      creates.push({ accountId, lookup, maxPending });
+      return created ?? undefined;
+    }),
+    lookup: jest.fn(async (accountId: string, id: string) => {
+      reads.push([accountId, id]);
+      return rows.length > 1 ? rows.shift() : rows[0];
+    }),
+  };
+  return { store: store as unknown as LnurlLookupStore, creates, reads };
+}
+
+const PRD = LnurlHostList.forEnvironment('prd', undefined);
+
+async function refusal(operation: Promise<unknown>) {
+  try {
+    await operation;
+  } catch (error) {
+    return walletCode(() => {
+      throw error;
+    });
+  }
+  throw new Error('no refusal');
+}
+
+describe('the LNURL lookup service', () => {
+  it('writes a lookup of a listed host with the amounts the user gave and answers it', async () => {
+    const { store, creates } = fakeStore();
+    const service = new LnurlLookupService(store, PRD);
+    await expect(
+      service.create(ACCOUNT, { input: encodeLnurl(LINK), amountSats: 5, seenAmountSats: 6 }),
+    ).resolves.toEqual(lookupView(row()));
+    expect(creates).toEqual([
+      {
+        accountId: ACCOUNT,
+        lookup: { kind: 'lnurlPay', target: LINK, address: null, amountSats: 5, seenAmountSats: 6 },
+        maxPending: LNURL_LOOKUP_LIMITS.maxPending,
+      },
+    ]);
+    await service.create(ACCOUNT, { input: 'Bob@api.dfx.swiss' });
+    expect(creates[1].lookup).toEqual({
+      kind: 'lightningAddress',
+      target: 'https://api.dfx.swiss/.well-known/lnurlp/bob',
+      address: 'bob@api.dfx.swiss',
+      amountSats: null,
+      seenAmountSats: null,
+    });
+  });
+
+  it('refuses what cannot be looked up with the codes of the destination check, before anything is written', async () => {
+    const { store, creates } = fakeStore();
+    const service = new LnurlLookupService(store, PRD);
+    for (const [input, code] of [
+      ['hello', 'DestinationUnrecognized'],
+      [`lnurl1${'dp68gurn8ghj7'.repeat(8)}`, 'DestinationUnrecognized'],
+      ['lnurlw://api.dfx.swiss/w?k1=00', 'DestinationUnsupported'],
+      [encodeLnurl('https://api.dfx.swiss/w?tag=withdrawRequest'), 'DestinationUnsupported'],
+      ['alice@lightning.example', 'DestinationUnsupported'],
+      [encodeLnurl('https://dev.api.dfx.swiss/v1/lnurlp/pl_1'), 'DestinationUnsupported'],
+    ]) {
+      expect(await refusal(service.create(ACCOUNT, { input }))).toEqual({ status: 400, code });
+    }
+    expect(creates).toEqual([]);
+  });
+
+  it('answers 429 LnurlLookupTooMany at the pending cap', async () => {
+    const { store } = fakeStore([], null);
+    expect(await refusal(new LnurlLookupService(store, PRD).create(ACCOUNT, { input: LINK }))).toEqual({
+      status: 429,
+      code: 'LnurlLookupTooMany',
+    });
+  });
+
+  it('answers a lookup at once, or waits while it is pending', async () => {
+    const resolved = row({ status: 'invoice', offer: { kind: 'lnurlPay' } as never, resolvedAt: new Date(0) });
+    let clock = 0;
+    const sleeps: number[] = [];
+    const sleep = async (ms: number) => {
+      sleeps.push(ms);
+      clock += ms;
+    };
+    const { store, reads } = fakeStore([row(), row(), resolved]);
+    const service = new LnurlLookupService(store, PRD, () => clock, sleep);
+    await expect(service.lookup(ACCOUNT, ID, 5)).resolves.toEqual(lookupView(resolved));
+    expect(sleeps).toEqual([LNURL_LOOKUP_LIMITS.pollIntervalMs, LNURL_LOOKUP_LIMITS.pollIntervalMs]);
+    expect(reads).toEqual([
+      [ACCOUNT, ID],
+      [ACCOUNT, ID],
+      [ACCOUNT, ID],
+    ]);
+    // Without a wait, a pending lookup is answered as it is.
+    const once = fakeStore([row()]);
+    await expect(
+      new LnurlLookupService(once.store, PRD, () => clock, sleep).lookup(ACCOUNT, ID),
+    ).resolves.toMatchObject({
+      status: 'pending',
+    });
+  });
+
+  it('waits at most its maximum and stops when the client has gone', async () => {
+    let clock = 0;
+    const { store } = fakeStore([row()]);
+    const service = new LnurlLookupService(
+      store,
+      PRD,
+      () => clock,
+      async (ms) => {
+        clock += ms;
+      },
+    );
+    await service.lookup(ACCOUNT, ID, 999);
+    expect(clock).toBe(LNURL_LOOKUP_LIMITS.maxWaitSeconds * 1000);
+    const gone = { aborted: true };
+    clock = 0;
+    await service.lookup(ACCOUNT, ID, 20, gone);
+    expect(clock).toBe(0);
+  });
+
+  it('answers 404 LnurlLookupNotFound for an unknown lookup or one of another account', async () => {
+    const { store } = fakeStore([undefined]);
+    expect(await refusal(new LnurlLookupService(store, PRD).lookup(ACCOUNT, ID))).toEqual({
+      status: 404,
+      code: 'LnurlLookupNotFound',
+    });
+  });
+
+  it('answers the times as ISO text and has a default clock and pause', async () => {
+    const view = lookupView(row({ resolvedAt: new Date('2026-12-16T10:00:01.000Z') }));
+    expect(view).toMatchObject({ requestedAt: '2026-12-16T10:00:00.000Z', resolvedAt: '2026-12-16T10:00:01.000Z' });
+    expect(lookupView(row()).resolvedAt).toBeNull();
+    const { store } = fakeStore([row(), row({ status: 'failed', errorCode: 'noLightning', resolvedAt: new Date() })]);
+    await expect(new LnurlLookupService(store, PRD).lookup(ACCOUNT, ID, 1)).resolves.toMatchObject({
+      status: 'failed',
+      errorCode: 'noLightning',
+    });
+  });
+});

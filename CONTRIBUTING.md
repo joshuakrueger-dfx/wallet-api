@@ -818,7 +818,7 @@ The feature configuration of this repository is in `src/config/environments/`: `
 (`environment-config.ts`) and listed in `index.ts`. Today it has three sections: `walletFamilies` (`bitcoin`, `spark`,
 `evm`, each `true` or `false`), `walletFeatures` (one switch per feature that is deployed before it is released, the
 list `WALLET_FEATURES` of `src/config/wallet-features.ts`, each `true` or `false`; README.md, "Features"), and
-`walletLookups` (`lnurl`, `ens`, each only `false` until step 7b of
+`walletLookups` (`lnurl`, `true` or `false`; `ens`, only `false` until step 7b of
 [docs/sync-migration-plan.md](docs/sync-migration-plan.md)). Feature switches live only in these files; no environment
 variable sets one (README.md, "Wallet families"; the Bitcoin sync is the exception named in point 5 below). Secrets
 and connection settings stay in environment variables. A new switch is a key of `EnvironmentConfig` or of one of its
@@ -953,8 +953,8 @@ A missing configuration does not pass:
 
 Switching a feature on or off is a one-line change. This applies to every per-environment on/off value of this
 repository: `walletFamilies` and `walletFeatures` in `src/config/environments/<env>.ts`, and any comparable
-per-environment switch added later. `walletLookups` is no switch yet: it accepts only `false` until its sync exists
-(README.md, "Lookups"), so switching a lookup on is a code change of its own.
+per-environment switch added later, among them `walletLookups.lnurl`. `walletLookups.ens` is no switch yet: it
+accepts only `false` until its sync exists (README.md, "Lookups"), so switching it on is a code change of its own.
 
 - Switching a feature on or off in an environment is a change of exactly one line of code: the line of that switch for
   that environment in its versioned configuration file (`src/config/environments/<env>.ts`).

@@ -1341,8 +1341,10 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
         (await owner.query(`SELECT 1 FROM pg_constraint WHERE conname = $1`, [SPARK_CONFIRM_CHECK])).length;
       expect(await columns()).toEqual([...SPARK_SIGN_CONTEXT_COLUMNS].sort());
       expect(await check()).toBe(1);
-      // SparkSendSignContext is the last migration.
-      await owner.undoLastMigration();
+      // Undo the migrations from the last one back to SparkSendSignContext (later ones stand on it).
+      while ((await owner.query(`SELECT 1 FROM "migrations" WHERE "name" LIKE 'SparkSendSignContext%'`)).length > 0) {
+        await owner.undoLastMigration();
+      }
       expect(await owner.query(`SELECT 1 FROM "migrations" WHERE "name" LIKE 'SparkSendSignContext%'`)).toEqual([]);
       expect(await columns()).toEqual([]);
       expect(await check()).toBe(0);

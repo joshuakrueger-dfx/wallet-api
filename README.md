@@ -185,12 +185,34 @@ The routes per family:
 
 ### Lookups
 
-The LNURL and Lightning-address lookups (`GET /v1/wallet/lnurl`, `GET /v1/wallet/lightning-address/:address`) and the
-ENS lookups (`GET /v1/wallet/ens/address`, `GET /v1/wallet/ens/name`) reach no other service. They are switched off
-(step 7a of [docs/sync-migration-plan.md](docs/sync-migration-plan.md)) and will be answered from the database once
-the sync service resolves them through `external_lookup` (step 7b). Until then each environment file sets
-`walletLookups: { lnurl: false, ens: false }`; any other value stops boot. These routes answer 403
-`WalletFamilyDisabled` while their family is off, and 403 `LookupDisabled` otherwise, before any validation.
+The lookups reach no other service. `walletLookups` of `src/config/environments/<env>.ts` switches them: `lnurl` is
+`true` or `false`, `ens` must be `false` (it has no sync yet, step 7b of
+[docs/sync-migration-plan.md](docs/sync-migration-plan.md)); any other value stops boot.
+
+**LNURL lookups** (scan to pay, [docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md)). `POST /v1/wallet/lnurl/lookups`
+writes what the user scanned to `lnurl_lookup` (migration `1799190000000-LnurlLookup`); the sync service resolves it at
+the listed host (`src/config/lnurl-hosts.ts`, without a login, `src/sync/lnurl/`) and writes the result; `GET
+/v1/wallet/lnurl/lookups/:id` answers from the row. Guard order: 403 `WalletFamilyDisabled` while `spark` is off, 403
+`LookupDisabled` while `lnurl` is off, then the session (401), the body (400), and for the POST the budget of the account
+(429 `LnurlLookupRateLimited`, 20 per minute in each instance).
+
+- `POST` body: `input` (1 to 2048 characters: an LNURL, an `lnurlp://` URI, a DFX payment link, a Lightning address),
+  optional `amountSats` (the amount the user chose for a pay request without a fixed amount, whole sats) and
+  `seenAmountSats` (the amount the user saw before, for a renewal). 400 `DestinationUnrecognized` for text in no LNURL
+  form or a broken LNURL, 400 `DestinationUnsupported` for LNURL-withdraw, -auth, -channel and a host that is not
+  listed, 429 `LnurlLookupTooMany` while the account has 5 pending lookups. 201 with the lookup, `status` `pending`.
+- `GET …/:id?waitSeconds=0..20`: the lookup; with `waitSeconds` the route waits on the database while it is pending.
+  404 `LnurlLookupNotFound` for an unknown id or another account's.
+- The lookup: `id`, `kind` (`lnurlPay`, `lightningAddress`), `target`, `address`, `amountSats`, `seenAmountSats`,
+  `status` (`pending`, `invoice`, `amountRequired`, `failed`), `errorCode` (the codes of `src/lnurl/lnurl-offer.ts`,
+  among them `noLightning`, `notPayRequest`, `hostNotAllowed`, `expired`, `amountChanged`, `amountOutOfRange`,
+  `nothingToPay`), `offer` (merchant, metadata, description, fiat and sats, quote, link id, callback, the checked
+  invoice and the earliest expiry), `requestedAt`, `resolvedAt`. A lookup that is still pending after 60 seconds ends
+  `failed` with `unreachable`; lookups are removed after 24 hours.
+
+The first form of the LNURL lookups (`GET /v1/wallet/lnurl`, `GET /v1/wallet/lightning-address/:address`) and the ENS
+lookups (`GET /v1/wallet/ens/address`, `GET /v1/wallet/ens/name`) answer 403 `WalletFamilyDisabled` while their family
+is off, and 403 `LookupDisabled` otherwise, before any validation, whatever `lnurl` says.
 
 `GET /v1/wallet/chains` and `GET /v1/wallet/addresses` leave out the entries of a family that is off. Stored addresses
 stay in the database and are listed again when their family is switched on. `GET /v1/wallet/prices`,
@@ -733,7 +755,7 @@ What the input can be:
 - **A Bitcoin address** on the network of `blockchain` (P2PKH, P2SH, P2WPKH, P2WSH, or P2TR): `kind`
   `bitcoinAddress`.
 - **An LNURL-pay or a Lightning address of a listed host**, only while the lookup `lnurl` of `walletLookups` is on
-  (until its lookup table exists it accepts only `false`, section "Lookups"): an LNURL (`lnurl1...`, with or without
+  (section "Lookups"): an LNURL (`lnurl1...`, with or without
   `lightning:`), an `lnurlp://` URI, a link with an LNURL in its `lightning` parameter (the DFX payment page
   `https://app.dfx.swiss/pl?lightning=LNURL1...`), a DFX API payment-link URL (`/v1/lnurlp/<id>`, `/v1/plp`,
   `/v1/paymentLink/payment`): `kind` `lnurlPay`; `name@domain`: `kind` `lightningAddress` with `address`. `normalized`

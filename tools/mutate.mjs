@@ -5,7 +5,8 @@
 // Each mutation `{ id, rule, file, find, replace }` (or `{ id, rule, file, edits: [{ find, replace }, ...] }`) is a
 // plausible wrong variant of one rule. Every `find` must occur exactly once in `file` (relative to the checkout);
 // otherwise the mutation is reported `invalid`. The runner applies the mutation, runs the unit tests of the Spark sync
-// (`test/sync/spark`, the `*.spec.ts` files of `npm test`; `--tests` names other test paths, separated by commas),
+// (`test/sync/spark`, the `*.spec.ts` files of `npm test`; `--tests` names other test paths, separated by commas, and
+// `--config` another jest configuration, such as `jest.sync.config.js` with the database tests),
 // reports `killed` when a test fails and `survived` when all pass, and restores the file. It first checks that the
 // unchanged tests pass. Exit code 0 only when every mutation is killed.
 import fs from 'node:fs';
@@ -23,6 +24,9 @@ const option = (name, fallback) => {
 const tree = path.resolve(option('--tree', path.join(path.dirname(new URL(import.meta.url).pathname), '..')));
 const outFile = option('--out', undefined);
 const testPaths = option('--tests', 'test/sync/spark').split(',');
+// Another jest configuration, for example `jest.sync.config.js` for the `*.db-spec.ts` tests (coverage off).
+const jestConfig = option('--config', undefined);
+const configArgs = jestConfig ? ['-c', jestConfig, '--coverage=false', '--runInBand'] : [];
 const [listFile, ...only] = args;
 if (!listFile) {
   console.error(
@@ -36,7 +40,7 @@ const report = path.join(os.tmpdir(), `mutate-${process.pid}.json`);
 
 /** The names of the failed tests of one run of the chosen tests (a suite that does not run counts as one). */
 function failedTests() {
-  const run = spawnSync('npx', ['jest', ...testPaths, '--silent', '--json', `--outputFile=${report}`], {
+  const run = spawnSync('npx', ['jest', ...configArgs, ...testPaths, '--silent', '--json', `--outputFile=${report}`], {
     cwd: tree,
     encoding: 'utf8',
     timeout: 900_000,

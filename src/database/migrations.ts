@@ -33,6 +33,7 @@ import { SessionReloadSecret1799140000000 } from '../migrations/1799140000000-Se
 import { BitcoinCancel1799161000000 } from '../migrations/1799161000000-BitcoinCancel';
 import { SparkSendRenew1799170000000 } from '../migrations/1799170000000-SparkSendRenew';
 import { SparkSendSignContext1799180000000 } from '../migrations/1799180000000-SparkSendSignContext';
+import { LnurlLookup1799190000000 } from '../migrations/1799190000000-LnurlLookup';
 
 /** Every migration, in order. The data source of the migration CLI and the tests use this list. */
 export const WALLET_MIGRATIONS = [
@@ -71,4 +72,5 @@ export const WALLET_MIGRATIONS = [
   BitcoinCancel1799161000000,
   SparkSendRenew1799170000000,
   SparkSendSignContext1799180000000,
+  LnurlLookup1799190000000,
 ];

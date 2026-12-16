@@ -46,6 +46,8 @@ module.exports = {
     '<rootDir>/test/fiat/**/*.db-spec.ts',
     // The destination check of the send field.
     '<rootDir>/test/destination/**/*.spec.ts',
+    // The LNURL lookups of scan to pay (endpoint side; the sync side is under test/sync/lnurl/).
+    '<rootDir>/test/lnurl/**/*.spec.ts',
     // The DFX account link and the merged history (endpoint side; the sync side is under test/sync/dfx/).
     '<rootDir>/test/dfx-history/**/*.spec.ts',
     // The pre-computed portfolio (sync job and routes).
@@ -109,9 +111,11 @@ module.exports = {
     'src/bitcoin/hardware-wallet.ts',
     // Step 4: the price routes (endpoint side).
     'src/prices/**/*.ts',
-    // Step 7: the lookups that wait for their sync.
+    // Step 7: the lookups; the LNURL lookups of scan to pay are answered from `lnurl_lookup`.
     'src/config/wallet-lookups.ts',
-    'src/lnurl/lnurl.service.ts',
+    'src/config/lnurl-hosts.ts',
+    'src/lnurl/**/*.ts',
+    'src/migrations/1799190000000-LnurlLookup.ts',
     'src/ens/ens.service.ts',
     // The central asset registry and the feature switches.
     'src/assets/**/*.ts',

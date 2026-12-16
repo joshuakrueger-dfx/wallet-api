@@ -8,9 +8,9 @@ export const StgEnvironment: EnvironmentConfig = {
     spark: false, // Spark and Lightning: spark addresses, LNURL and Lightning-address lookup (403 while off)
     evm: false, // EVM: ENS lookup, ethereum addresses (403 while off)
   },
-  // Off until the sync service resolves them (sync migration plan, step 7b): 403 LookupDisabled.
+  // The lookups (README.md, "Lookups"): 403 LookupDisabled while off. ens stays off until its sync exists.
   walletLookups: {
-    lnurl: false, // LNURL and Lightning-address lookup
+    lnurl: false, // LNURL-pay and Lightning-address lookup through the sync service (docs/spark-scan-to-pay.md)
     ens: false, // ENS name and reverse lookup
   },
   // Features deployed switched off until they are released. While off, the routes of a feature answer 403

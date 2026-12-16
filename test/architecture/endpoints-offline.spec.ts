@@ -7,6 +7,7 @@ import { MAINNET_PARAMS, bitcoinNetwork, decodeWalletAddress } from '../../src/b
 import { FINAL_SEQUENCE, buildUnsignedPayment } from '../../src/bitcoin/psbt-builder';
 import { WalletFamilies } from '../../src/config/wallet-families';
 import { WalletFeature, WalletFeatures } from '../../src/config/wallet-features';
+import { WalletLookups } from '../../src/config/wallet-lookups';
 import { p2wpkh } from '../bitcoin-fixtures';
 import {
   CHANGE,
@@ -91,6 +92,9 @@ const OTHER_ORIGIN_KEY = HDKey.fromMasterSeed(Buffer.alloc(32, 3), { private: 0x
 ).publicExtendedKey;
 
 const UPSTREAMS = {
+  // The local pair of the LNURL host list (loc only): the lookup route accepts a link of it and writes the lookup; only
+  // the sync service would connect to its second origin.
+  LNURL_LOCAL_ORIGINS: 'http://localhost:3999=http://lnurl.example',
   ESPLORA_BASE_URLS: JSON.stringify({ Bitcoin: 'https://esplora.example', BitcoinTestnet4: 'https://esplora.example' }),
   ESPLORA_REGTEST_URL: 'http://regtest-esplora.example:3000',
   // No endpoint reads these any more (step 4 prices, step 8 EVM); set here so an endpoint that still read them would
@@ -519,6 +523,26 @@ function cases(context: Context): Case[] {
       code: 'LookupDisabled',
       method: 'GET',
       path: '/v1/wallet/lightning-address/alice@lightning.example',
+    },
+    // The LNURL lookups of scan to pay (lookup lnurl switched on for this test): written to and answered from
+    // lnurl_lookup; the sync service resolves them.
+    {
+      route: 'POST /v1/wallet/lnurl/lookups',
+      label: 'LNURL lookup request',
+      status: 201,
+      method: 'POST',
+      path: '/v1/wallet/lnurl/lookups',
+      session: true,
+      json: { input: 'http://localhost:3999/v1/lnurlp/pl_offline' },
+    },
+    {
+      route: 'GET /v1/wallet/lnurl/lookups/:id',
+      label: 'LNURL lookup answer of an unknown id',
+      status: 404,
+      code: 'LnurlLookupNotFound',
+      method: 'GET',
+      path: '/v1/wallet/lnurl/lookups/00000000-0000-4000-8000-00000000abcd?waitSeconds=0',
+      session: true,
     },
 
     // Spark (spark family): the device's session, its sign requests, and the requests the sync service carries out.
@@ -1252,6 +1276,8 @@ describe('architecture rule: every wallet-api endpoint answers from its own data
       .useValue(allFamiliesOn())
       .overrideProvider(WalletFeatures)
       .useValue(allFeaturesOn())
+      .overrideProvider(WalletLookups)
+      .useValue(new WalletLookups({ lnurl: true, ens: false }))
       .compile();
     app = moduleRef.createNestApplication({ bodyParser: false, logger: false });
     configureWalletApp(app, 'loc', process.env.PASSKEY_ORIGIN);

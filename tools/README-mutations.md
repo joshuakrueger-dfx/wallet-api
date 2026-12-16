@@ -35,6 +35,14 @@ fails.
 - `bolt11.ts` (B01 to B03) and `destination.ts` (D01 to D04): the hash fields, and the host list, the spark and lookup
   switches and the answer for LNURL-withdraw in the destination check.
 
+`tools/mutations-k.json` lists the variants of the LNURL lookup table and its sync (K01 to K30): the switch
+`walletLookups.lnurl`, the guard order of the lookup routes and their budget, the host check, the codes, the pending cap
+and the wait of the routes, the lock, notification and account filter of the store, the sync store (answered once,
+overdue lookups, the purge, the offer of a failure), the module (both switches, the local pairs, the wake-up, the
+amount the user saw) and the grants and checks of the migration. They need the database tests:
+`--config jest.sync.config.js --tests test/lnurl,test/sync/lnurl,test/wallet-lookups.spec.ts` with
+`SYNC_TEST_DATABASE_URL`.
+
 ## Run
 
 From the root of the repository, after `npm ci`:
@@ -50,7 +58,8 @@ node tools/mutate.mjs tools/mutations-l.json --tests test/lnurl,test/sync/lnurl,
 ```
 
 Options: `--out <file>` writes the results as JSON, `--tree <dir>` runs in another checkout, `--tests <paths>` runs
-other tests than `test/sync/spark` (comma-separated), and ids after the file run
+other tests than `test/sync/spark` (comma-separated), `--config <file>` another jest configuration (coverage off, in
+band), and ids after the file run
 only those mutations (`node tools/mutate.mjs tools/mutations-p.json P03 C17`). The runner first checks that the
 unchanged tests pass and restores every file it changed. It takes about seven minutes on eight cores.
 

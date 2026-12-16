@@ -160,6 +160,19 @@ export const WALLET_ERROR_CATALOG: Readonly<Record<string, WalletErrorEntry>> = 
     userMessage: 'Too many destinations were checked. Please try again in a minute.',
     retryable: true,
   },
+  // The LNURL lookups of scan to pay (`/v1/wallet/lnurl/lookups`).
+  LnurlLookupTooMany: {
+    userMessage: 'Other payment requests are still being looked up. Please wait a moment and try again.',
+    retryable: true,
+  },
+  LnurlLookupRateLimited: {
+    userMessage: 'Too many payment requests were looked up. Please try again in a minute.',
+    retryable: true,
+  },
+  LnurlLookupNotFound: {
+    userMessage: 'This payment request is not known. Please scan it again.',
+    retryable: false,
+  },
   DestinationIsOwnAddress: {
     userMessage: 'This is an address of your own wallet.',
     retryable: false,
