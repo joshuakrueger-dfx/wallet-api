@@ -6,6 +6,7 @@ import { SyncDatabase } from '../../src/sync/database';
 import { SignBridge, SignRequestStore } from '../../src/sync/spark/sign-bridge';
 import { SparkChainService } from '../../src/sync/spark/spark-chain-service';
 import { SparkSyncStore } from '../../src/sync/spark/spark-store';
+import { toStoredPayment } from '../../src/sync/spark/spark-wallets';
 import { freshSchema, testDatabaseUrl } from './support/database';
 
 const ACCOUNT = '00000000-0000-4000-8000-0000000000a1';
@@ -138,6 +139,47 @@ describe('Spark sync statements as wallet_sync (step S2)', () => {
       { id: late.id, status: 'failed', payment_request: null, error_code: 'no-session' },
       { id: ready.id, status: 'ready', payment_request: 'lnbc1', error_code: null },
     ]);
+  });
+
+  it('stores an incoming Lightning payment so that the endpoints find it for its receive request', async () => {
+    const endpoints = new SparkStore(api);
+    const account = '00000000-0000-4000-8000-0000000000c5';
+    await owner.query('INSERT INTO wallet_account (id) VALUES ($1)', [account]);
+    const created = await endpoints.createReceive(
+      account,
+      { method: 'bolt11', amountSats: 1000, description: 'tea' },
+      10,
+    );
+    const id = created?.id as string;
+    // The invoice the SDK made for the request, as the sync service stores it.
+    await store.finishReceive(id, { paymentRequest: 'lnbc10u1invoiceofthesdk' });
+    expect(await endpoints.receive(account, id)).toMatchObject({ status: 'ready', paidAt: null, paymentId: null });
+    // The payment as the SDK lists it once the invoice is paid: its details name the invoice, and that is kept.
+    const paid = {
+      id: 'payment-in',
+      paymentType: 'receive' as const,
+      status: 'pending' as const,
+      amount: 1000n,
+      fees: 0n,
+      timestamp: 1_797_000_000,
+      method: 'lightning',
+      details: {
+        type: 'lightning',
+        description: 'tea',
+        invoice: 'lnbc10u1invoiceofthesdk',
+        destinationPubkey: 'dd',
+        htlcDetails: { paymentHash: 'hh', preimage: 'SECRET' },
+      },
+    };
+    await store.upsertPayments(account, [toStoredPayment(paid)]);
+    expect(await endpoints.receive(account, id)).toMatchObject({ paidAt: null, paymentId: null });
+    await store.upsertPayments(account, [toStoredPayment({ ...paid, status: 'completed' })]);
+    expect(await endpoints.receive(account, id)).toMatchObject({
+      status: 'ready',
+      paymentRequest: 'lnbc10u1invoiceofthesdk',
+      paidAt: new Date(1_797_000_000_000),
+      paymentId: 'payment-in',
+    });
   });
 
   it('prepares sends, publishes each signed one once, and settles or expires the rest', async () => {
