@@ -45,7 +45,8 @@ export type SendRequest = {
  * What the user confirmed of a send that waits for its leaf swap: the amount and the fee of the prepared send, and
  * the value the swap gives away.
  */
-export type ConfirmedSwap = { amountSat: number; feeSat: number; swapSats: number };
+/** What the user confirmed for a swap, and the swap package of the prepare that was shown (null before it was kept). */
+export type ConfirmedSwap = { amountSat: number; feeSat: number; swapSats: number; swapPackage: unknown };
 
 const sats = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
 
@@ -248,32 +249,67 @@ export class SparkSyncStore {
    */
   async prepareSwap(
     id: string,
-    prepared: { amountSat: number; feeSat: number; swapSats: number; expiresAt: Date },
+    prepared: { amountSat: number; feeSat: number; swapSats: number; swapPackage: unknown; expiresAt: Date },
   ): Promise<void> {
     await this.db.query(
       `UPDATE "spark_send_request" SET "status" = 'prepared', "amount_sat" = $2, "fee_sat" = $3, "swap_sats" = $4,
-         "prepared_at" = now(), "expires_at" = $5, "updated_at" = now()
+         "swap_package" = $6, "prepared_at" = now(), "expires_at" = $5, "updated_at" = now()
        WHERE "id" = $1 AND "status" = 'requested'`,
-      [id, prepared.amountSat, prepared.feeSat, prepared.swapSats, prepared.expiresAt],
+      [
+        id,
+        prepared.amountSat,
+        prepared.feeSat,
+        prepared.swapSats,
+        prepared.expiresAt,
+        JSON.stringify(prepared.swapPackage),
+      ],
     );
   }
 
   /**
-   * Takes the user's confirmation of a prepared send for its one leaf swap, and answers what was confirmed; undefined
+   * Takes the user's confirmation of a prepared send for its one leaf swap, and answers what was confirmed with the
+   * swap package of its prepare (`swapPackage`, null for a send prepared before migration 1799230000000); undefined
    * when there is none to take (not confirmed, taken before, expired, or the send has its package). A confirmation
    * that was taken is never taken again, whatever happens next: one confirmation, one swap.
    */
   async claimSwap(id: string): Promise<ConfirmedSwap | undefined> {
-    const [row] = await this.db.query<{ amount_sat: unknown; fee_sat: unknown; swap_sats: unknown }>(
+    const [row] = await this.db.query<{
+      amount_sat: unknown;
+      fee_sat: unknown;
+      swap_sats: unknown;
+      swap_package: unknown;
+    }>(
       `UPDATE "spark_send_request" SET "swap_started_at" = now(), "updated_at" = now()
        WHERE "id" = $1 AND "status" = 'prepared' AND "package" IS NULL AND "confirmed_at" IS NOT NULL
          AND "swap_started_at" IS NULL AND "expires_at" > now()
-       RETURNING "amount_sat", "fee_sat", "swap_sats"`,
+       RETURNING "amount_sat", "fee_sat", "swap_sats", "swap_package"`,
       [id],
     );
     return row
-      ? { amountSat: Number(row.amount_sat), feeSat: Number(row.fee_sat), swapSats: Number(row.swap_sats) }
+      ? {
+          amountSat: Number(row.amount_sat),
+          feeSat: Number(row.fee_sat),
+          swapSats: Number(row.swap_sats),
+          swapPackage: row.swap_package ?? null,
+        }
       : undefined;
+  }
+
+  /**
+   * Offers the swap of a confirmed send anew, when the swap the user confirmed can no longer be carried out as it was
+   * shown (its leaves are gone or worth something else, or amount or fee changed): the send is renewed (`requested`
+   * again; the trigger of migration 1799230000000 clears package, swap, swap package and confirmation), so it is
+   * prepared again and the device asks the user to confirm what is prepared then. Only a send whose confirmation was
+   * taken for its swap and that has no package (nothing was signed for it) is renewed; false otherwise.
+   */
+  async reofferSwap(id: string): Promise<boolean> {
+    const rows = await this.db.query(
+      `UPDATE "spark_send_request" SET "status" = 'requested', "updated_at" = now()
+       WHERE "id" = $1 AND "status" = 'prepared' AND "package" IS NULL AND "swap_started_at" IS NOT NULL
+       RETURNING "id"`,
+      [id],
+    );
+    return rows.length > 0;
   }
 
   /**

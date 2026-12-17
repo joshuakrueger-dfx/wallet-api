@@ -635,13 +635,20 @@ other.
 | `prepared` for its swap, run out before the confirmation             | 410 `SparkRequestExpired`; `renew` it                 |
 | not a send of the account                                            | 404 `SparkRequestNotFound`                            |
 
+The swap the user confirms is the one shown: the sync service keeps the SDK's swap package of the prepare and carries
+out exactly that one, as long as its leaves are still held and worth the value shown (SDK 0.28.3 picks the leaves of a
+swap in an order that changes between two builds, so a swap built anew at the confirmation could differ with nothing
+changed). When the swap shown can no longer be carried out (amount or fee changed, its leaves are spent or worth
+something else), nothing is signed and the send is offered anew: it is `requested` again and prepared with the swap of
+then, which the user confirms again (`swap.confirmedAt` is null again).
+
 One confirmation, one swap: the confirmation is stored once, and the sync service takes it once. `POST
 send/:id/signature` for a send without a package answers 409 `SparkRequestClosed`. A renewal clears `signContext`
 and `swap` with the package, so a renewed send that still needs a swap is confirmed again. A send that cannot be
 prepared or swapped ends `failed` with one of these `errorCode` values, besides the ones above: `sign-context` (the
 sync service has no leaf data to hand over), `package-value` (the leaves of the package are not worth exactly amount
-plus fee), `swap-cap` (the swap would give away more than 1,000,000 sats), `swap-changed` (when the swap was to run,
-the send was no longer what the user confirmed), `swap-incomplete` (the leaves still do not add up after the swap),
+plus fee), `swap-cap` (the swap would give away more than 1,000,000 sats), `swap-changed` (after the swap, the package
+is not the payment the user confirmed), `swap-incomplete` (the leaves still do not add up after the swap),
 and `swap-interrupted` (the outcome of the swap is unknown: its publish failed, or the sync service stopped during
 the swap; what it moved comes back with a later sync). The states, what a repeated request does at each
 point, and what remains to be trusted are in [docs/spark-spike.md](docs/spark-spike.md), sections 6.4 and 6.5.

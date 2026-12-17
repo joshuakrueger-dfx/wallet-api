@@ -469,7 +469,9 @@ describe('LNURL targets while the lookup is on (docs/spark-scan-to-pay.md)', () 
         `lnurl1${'dp68gurn8ghj7'.repeat(8)}`,
         'nonsense',
       ]) {
-        expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0001&lightning=${value}`, on())).toEqual(onChain(10_000));
+        expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0001&lightning=${value}`, on())).toEqual(
+          onChain(10_000),
+        );
       }
     });
 

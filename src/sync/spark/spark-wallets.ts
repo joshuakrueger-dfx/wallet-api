@@ -114,8 +114,8 @@ export const SWAP_INTERRUPTED_CODE = 'swap-interrupted';
  * - `package-value`: the leaves of the package are not worth exactly amount plus fee, which is the only package a
  *   device signs;
  * - `swap-cap`, `swap-not-minimal`: the leaf swap the send needs is one the device refuses (`swapRefusal`);
- * - `swap-changed`: when the confirmed swap was to be carried out, the send no longer was what the user confirmed
- *   (another amount, fee, or value to swap);
+ * - `swap-changed`: after the confirmed swap, the package is not the payment the user confirmed (another amount or
+ *   fee). Before the swap such a send is offered anew instead (`reofferSwap`): nothing is signed and it does not end;
  * - `swap-incomplete`: after its one swap the wallet's leaves still do not add up to the amount;
  * - `swap-interrupted` (`SWAP_INTERRUPTED_CODE`): the swap did not run to its end and its outcome is unknown: the
  *   publish of the signed swap failed, or (set by the store when the wallet opens) the sync service stopped between
@@ -895,8 +895,15 @@ export class SparkWallets {
           expiresAt: new Date(expiresAt),
         });
       } else {
+        // The swap shown to the user is kept with the send: at the confirmation exactly this one is carried out.
         const { amountSat, feeSat, swapSats } = plan as SwapPlan;
-        await this.deps.store.prepareSwap(request.id, { amountSat, feeSat, swapSats, expiresAt: new Date(expiresAt) });
+        await this.deps.store.prepareSwap(request.id, {
+          amountSat,
+          feeSat,
+          swapSats,
+          swapPackage: encodeSparkValue((plan as SwapPlan).unsigned),
+          expiresAt: new Date(expiresAt),
+        });
       }
       // Only a stored package, or a stored send that waits for the confirmation of its swap, holds the wallet after
       // its prepare (`leaseEnds`); a failed prepare holds it no longer than other work.
@@ -904,7 +911,7 @@ export class SparkWallets {
     } catch (error) {
       // A named refusal of a signer call of this prepare names the end of the send, whatever the SDK made of the
       // signer's error.
-      await this.deps.store.failSend(request.id, wallet.refusal ?? sparkErrorCode(error));
+      await this.endSend(request, 'prepare', wallet.refusal ?? sparkErrorCode(error));
     } finally {
       wallet.preparing--;
     }
@@ -1040,15 +1047,67 @@ export class SparkWallets {
     };
   }
 
+  /** Ends a send `failed` with its code, and logs the code with the step it ended in (every attempt is logged). */
+  private async endSend(request: SendRequest, step: 'prepare' | 'swap', code: string): Promise<void> {
+    this.deps.log.warn('spark send ended', { send: request.id, step, code });
+    await this.deps.store.failSend(request.id, code);
+  }
+
+  /**
+   * The swap to carry out for what the user confirmed, or undefined when it cannot be carried out as it was shown.
+   * The swap kept from the prepare comes first: it is carried out as long as amount and fee are still the confirmed
+   * ones and its leaves are still held, worth exactly the confirmed value to swap, and still a swap the device takes.
+   * Without a kept swap (a send prepared before it was kept) or with a kept one that no longer holds, the swap built
+   * now is carried out when it is exactly the confirmed one. SDK 0.28.3 picks the leaves of a swap in the order its
+   * tree store returns them (`SLIM_LEAF_CANDIDATES_SQL` has no ORDER BY), which a refresh of the leaves changes: the
+   * swap built at the confirmation can name other leaves of another value with nothing changed by the user.
+   */
+  private async confirmedPlan(
+    wallet: Wallet,
+    unsigned: SdkUnsignedPackage,
+    confirmed: ConfirmedSwap,
+  ): Promise<{ plan?: SwapPlan; reason: string }> {
+    const { amountSat, feeSat } = packageAmounts(unsigned);
+    if (amountSat !== confirmed.amountSat || feeSat !== confirmed.feeSat) {
+      return { reason: amountSat !== confirmed.amountSat ? 'amount' : 'fee' };
+    }
+    const kept = await this.keptPlan(wallet, confirmed);
+    if (kept) {
+      return { plan: kept, reason: 'kept' };
+    }
+    const built = await this.swapPlan(wallet, unsigned);
+    return built.swapSats === confirmed.swapSats ? { plan: built, reason: 'built' } : { reason: 'leaves' };
+  }
+
+  /** The swap kept from the prepare, when its leaves are still held and it is still exactly the confirmed swap. */
+  private async keptPlan(wallet: Wallet, confirmed: ConfirmedSwap): Promise<SwapPlan | undefined> {
+    if (confirmed.swapPackage === null || confirmed.swapPackage === undefined) {
+      return undefined;
+    }
+    const kept = decodeSparkValue(confirmed.swapPackage) as SdkUnsignedPackage;
+    const leafIds = kept.type === 'swap' ? transferLeafIds(kept.prepareTransfer) : undefined;
+    const nodes = leafIds && (await this.deps.leaves?.held(wallet.identityPublicKey, leafIds));
+    const values = nodes && leafIds.map((id) => signLeaf(id, nodes.get(id))?.value);
+    if (!values || values.length === 0 || values.includes(undefined)) {
+      return undefined;
+    }
+    const total = confirmed.amountSat + confirmed.feeSat;
+    if (sum(values as number[]) !== confirmed.swapSats || swapRefusal(values as number[], total)) {
+      return undefined;
+    }
+    return { unsigned: kept, amountSat: confirmed.amountSat, feeSat: confirmed.feeSat, swapSats: confirmed.swapSats };
+  }
+
   /**
    * Carries out the leaf swap of a send the user confirmed, once, and stores the package the device then signs. The
-   * confirmation is taken first (`claimSwap`): whatever happens after that, this send is never swapped again. The
-   * swap is built anew from the wallet's leaves as they are now and must be what the user confirmed: the same
-   * amount, fee and value to swap (`swap-changed` otherwise; nothing is signed). The device signs the swap as a sign
-   * request of this send (`prepareTransfer`, with its sign context), the SDK publishes it and claims the leaves that
-   * come back, and the package is built again: it must be the `transfer` package now, with the confirmed amount and
-   * fee (`swap-incomplete`, `swap-changed`). Any failure ends the send `failed` with its code; a size or context
-   * refusal of a signer call names the end, whatever the SDK made of the signer's error.
+   * confirmation is taken first (`claimSwap`): whatever happens after that, this confirmation is never swapped again.
+   * The swap is the one kept from the prepare, or one built now that is exactly the confirmed one (`confirmedPlan`).
+   * When neither is (amount or fee changed, or the confirmed leaves are gone), nothing is signed and the swap is
+   * offered anew (`reofferSwap`): the send is prepared again and the user confirms what it shows then. The device
+   * signs the swap as a sign request of this send (`prepareTransfer`, with its sign context), the SDK publishes it and
+   * claims the leaves that come back, and the package is built again: it must be the `transfer` package now, with the
+   * confirmed amount and fee (`swap-incomplete`, `swap-changed`). Any failure ends the send `failed` with its code; a
+   * size or context refusal of a signer call names the end, whatever the SDK made of the signer's error.
    */
   private async swap(wallet: Wallet, request: SendRequest, sdk: SdkInstance): Promise<void> {
     const confirmed = await this.deps.store.claimSwap(request.id);
@@ -1059,12 +1118,16 @@ export class SparkWallets {
     try {
       const prepareResponse = await prepareSendPayment(sdk, request);
       let unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
+      let swapped = false;
       if (unsigned.type === 'swap') {
-        const plan = await this.swapPlan(wallet, unsigned);
-        const same: (keyof ConfirmedSwap)[] = ['amountSat', 'feeSat', 'swapSats'];
-        if (same.some((key) => plan[key] !== confirmed[key])) {
-          throw new SendEndError('swap-changed');
+        const { plan, reason } = await this.confirmedPlan(wallet, unsigned, confirmed);
+        if (!plan) {
+          // Nothing was signed: the user is shown the swap that can be carried out now and confirms it again.
+          const reoffered = await this.deps.store.reofferSwap(request.id);
+          this.deps.log.warn('spark swap offered again', { send: request.id, reason, reoffered });
+          return;
         }
+        this.deps.log.info('spark swap carried out', { send: request.id, plan: reason });
         const sign = (wallet.signers as { spark: SdkSignerObject }).spark.prepareTransfer as (
           request: unknown,
         ) => Promise<unknown>;
@@ -1084,6 +1147,7 @@ export class SparkWallets {
         if (outcome.type !== 'swapCompleted') {
           throw new UnsupportedPackageError();
         }
+        swapped = true;
         unsigned = await sdk.buildUnsignedTransferPackage({ prepareResponse });
         if (unsigned.type === 'swap') {
           throw new SendEndError('swap-incomplete');
@@ -1091,6 +1155,12 @@ export class SparkWallets {
       }
       const ready = await this.packageContext(wallet, unsigned);
       if (ready.amountSat !== confirmed.amountSat || ready.feeSat !== confirmed.feeSat) {
+        if (!swapped) {
+          // The leaves add up by now, but to another payment than the confirmed one; nothing was swapped or signed.
+          const reoffered = await this.deps.store.reofferSwap(request.id);
+          this.deps.log.warn('spark swap offered again', { send: request.id, reason: 'package', reoffered });
+          return;
+        }
         throw new SendEndError('swap-changed');
       }
       const expiresAt = this.now() + this.deps.config.packageLifetimeMs;
@@ -1103,7 +1173,7 @@ export class SparkWallets {
       });
       wallet.packages.set(request.id, expiresAt);
     } catch (error) {
-      await this.deps.store.failSend(request.id, wallet.refusal ?? sparkErrorCode(error));
+      await this.endSend(request, 'swap', wallet.refusal ?? sparkErrorCode(error));
     } finally {
       wallet.preparing--;
     }

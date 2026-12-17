@@ -37,6 +37,7 @@ import { LnurlLookup1799190000000 } from '../migrations/1799190000000-LnurlLooku
 import { SparkSendLookup1799200000000 } from '../migrations/1799200000000-SparkSendLookup';
 import { SparkReceiveFiat1799210000000 } from '../migrations/1799210000000-SparkReceiveFiat';
 import { LightningAddress1799220000000 } from '../migrations/1799220000000-LightningAddress';
+import { SparkSwapPackage1799230000000 } from '../migrations/1799230000000-SparkSwapPackage';
 
 /** Every migration, in order. The data source of the migration CLI and the tests use this list. */
 export const WALLET_MIGRATIONS = [
@@ -79,4 +80,5 @@ export const WALLET_MIGRATIONS = [
   SparkSendLookup1799200000000,
   SparkReceiveFiat1799210000000,
   LightningAddress1799220000000,
+  SparkSwapPackage1799230000000,
 ];

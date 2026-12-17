@@ -116,15 +116,19 @@ export function fakeLeaves(
   values: Map<string, number>,
   stored: Map<string, unknown> = new Map(),
   storedParents: Map<string, unknown> = new Map(),
+  /** Leaves the store holds but the wallet cannot spend (reserved, spent, missing at the operators). */
+  unavailable: Set<string> = new Set(),
 ) {
+  const nodes = (leafIds: readonly string[]) =>
+    new Map<string, unknown>(
+      leafIds
+        .filter((id) => stored.has(id) || values.has(id))
+        .map((id) => [id, stored.get(id) ?? storedNode(id, values.get(id) as number)]),
+    );
   return {
-    nodes: jest.fn(
-      async (_identity: string, leafIds: readonly string[]) =>
-        new Map<string, unknown>(
-          leafIds
-            .filter((id) => stored.has(id) || values.has(id))
-            .map((id) => [id, stored.get(id) ?? storedNode(id, values.get(id) as number)]),
-        ),
+    nodes: jest.fn(async (_identity: string, leafIds: readonly string[]) => nodes(leafIds)),
+    held: jest.fn(async (_identity: string, leafIds: readonly string[]) =>
+      nodes(leafIds.filter((id) => !unavailable.has(id))),
     ),
     parents: jest.fn(
       async (_identity: string, leaves: readonly { leafId: string; parentId: string }[]) =>
