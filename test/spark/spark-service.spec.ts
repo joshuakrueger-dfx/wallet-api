@@ -574,11 +574,13 @@ describe('SparkService payments, receive and send', () => {
     it('converts the amount to sats once with the current price, rounded up, and keeps amount and price', async () => {
       const { service, store } = setup();
       store.quote.mockResolvedValue(QUOTE);
-      store.createReceive.mockImplementation(async (_account: string, request: { amountSats: number; fiat: unknown }) => ({
-        ...receiveRow,
-        amountSats: request.amountSats,
-        fiat: request.fiat,
-      }));
+      store.createReceive.mockImplementation(
+        async (_account: string, request: { amountSats: number; fiat: unknown }) => ({
+          ...receiveRow,
+          amountSats: request.amountSats,
+          fiat: request.fiat,
+        }),
+      );
       const answer = await service.createReceive(ACCOUNT, { method: 'bolt11', amountFiat: FIAT, description: 'tea' });
       expect(store.quote).toHaveBeenCalledWith('chf');
       expect(store.createReceive).toHaveBeenCalledWith(
@@ -610,7 +612,10 @@ describe('SparkService payments, receive and send', () => {
       // 10 EUR at 50000 EUR per bitcoin: exactly 20000 sats.
       expect(store.createReceive).toHaveBeenCalledWith(
         ACCOUNT,
-        expect.objectContaining({ amountSats: 20000, fiat: expect.objectContaining({ currency: 'eur', price: 50000 }) }),
+        expect.objectContaining({
+          amountSats: 20000,
+          fiat: expect.objectContaining({ currency: 'eur', price: 50000 }),
+        }),
         SPARK_LIMITS.maxOpenRequests,
       );
     });
@@ -678,7 +683,9 @@ describe('SparkService payments, receive and send', () => {
       const { service, store } = setup();
       store.quote.mockResolvedValue({ ...QUOTE, price: 0.01 });
       expect(
-        await code(service.createReceive(ACCOUNT, { method: 'bolt11', amountFiat: { amount: '999999999', currency: 'chf' } })),
+        await code(
+          service.createReceive(ACCOUNT, { method: 'bolt11', amountFiat: { amount: '999999999', currency: 'chf' } }),
+        ),
       ).toEqual({ status: 400, code: 'SparkAmountInvalid' });
       expect(store.createReceive).not.toHaveBeenCalled();
     });

@@ -408,27 +408,27 @@ lookup), then the session (401 without a valid session), then body and parameter
 
 Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, and validation errors:
 
-| Code                          | Status | When                                                                                        |
-| ----------------------------- | ------ | ------------------------------------------------------------------------------------------- |
-| `SparkAddressMissing`         | 409    | the account has no stored Spark address, so no session can be started                       |
-| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                              |
-| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                       |
-| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails      |
-| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                       |
-| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                      |
-| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                                |
-| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step     |
-| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                        |
-| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 512 KiB as serialized JSON, or not JSON               |
-| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                          |
-| `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice             |
-| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                     |
-| `SparkAmountConflict`         | 400    | a send or a receive with `amountSats` and `amountFiat` at once                              |
+| Code                          | Status | When                                                                                         |
+| ----------------------------- | ------ | -------------------------------------------------------------------------------------------- |
+| `SparkAddressMissing`         | 409    | the account has no stored Spark address, so no session can be started                        |
+| `SparkIdentityMismatch`       | 409    | the session's identity is not that of the stored Spark address                               |
+| `SparkIdentityProofRequired`  | 400    | a Spark address or session without `challenge` or without `signature`                        |
+| `SparkIdentityProofInvalid`   | 403    | the challenge is unknown, used, expired or for another purpose, or the signature fails       |
+| `SparkIdentityInUse`          | 409    | another account holds a live session on this identity                                        |
+| `SparkSessionRequired`        | 409    | sign requests are polled without a live device session                                       |
+| `SparkRequestNotFound`        | 404    | no sign, receive, or send request of this id for the account                                 |
+| `SparkRequestClosed`          | 409    | the request was already answered, refused, signed, or is not in the state for this step      |
+| `SparkRequestExpired`         | 410    | the sign request or the prepared package has expired                                         |
+| `SparkAnswerTooLarge`         | 413    | an answer or signature is larger than 512 KiB as serialized JSON, or not JSON                |
+| `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                           |
+| `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice              |
+| `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                      |
+| `SparkAmountConflict`         | 400    | a send or a receive with `amountSats` and `amountFiat` at once                               |
 | `SparkAmountInvalid`          | 400    | `amountFiat` is malformed, worth more than all bitcoin, or given for a Spark-address receive |
-| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet; `sendId` names it   |
-| `SparkInvoiceExpired`         | 410    | the invoice of a new send, or of a send to renew, has expired                               |
-| `SparkRequestIdConflict`      | 409    | `clientRequestId` belongs to a send of the account with another destination or amount       |
-| `PricesNotSynced`             | 503    | `amountFiat` without a price of the last 60 seconds for its currency (the code of "Prices") |
+| `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet; `sendId` names it    |
+| `SparkInvoiceExpired`         | 410    | the invoice of a new send, or of a send to renew, has expired                                |
+| `SparkRequestIdConflict`      | 409    | `clientRequestId` belongs to a send of the account with another destination or amount        |
+| `PricesNotSynced`             | 503    | `amountFiat` without a price of the last 60 seconds for its currency (the code of "Prices")  |
 
 The limit of an answer and of a signature is 512 KiB (524,288 bytes) of the value as this service serializes it again
 (compact JSON, UTF-8), `SPARK_LIMITS.maxAnswerBytes`. An answer grows with the number of leaves it covers: the answer

@@ -463,7 +463,12 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
           columns: ['amount_sats', 'description', 'method', 'wallet_account_id', ...SPARK_RECEIVE_FIAT_COLUMNS].sort(),
         },
       ]);
-      expect([...SPARK_RECEIVE_FIAT_COLUMNS]).toEqual(['fiat_amount', 'fiat_currency', 'fiat_price', 'fiat_price_time']);
+      expect([...SPARK_RECEIVE_FIAT_COLUMNS]).toEqual([
+        'fiat_amount',
+        'fiat_currency',
+        'fiat_price',
+        'fiat_price_time',
+      ]);
     });
 
     it('keeps the fiat columns of a receive request all set or all empty, and only on an invoice with an amount', async () => {
@@ -792,7 +797,11 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
 
   describe('receive and send requests', () => {
     it('creates receive requests up to the open limit and notifies the sync service', async () => {
-      const first = await store.createReceive(ACCOUNT, { method: 'bolt11', amountSats: 1000, description: 'tea', fiat: null }, 2);
+      const first = await store.createReceive(
+        ACCOUNT,
+        { method: 'bolt11', amountSats: 1000, description: 'tea', fiat: null },
+        2,
+      );
       expect(first).toMatchObject({ method: 'bolt11', amountSats: 1000, description: 'tea', status: 'requested' });
       const second = await store.createReceive(
         ACCOUNT,
@@ -865,7 +874,11 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
 
     it('answers the payment of the invoice of a receive request once the sync service has stored it', async () => {
       const INVOICE = 'lnbc1paidinvoice';
-      const created = await store.createReceive(OTHER, { method: 'bolt11', amountSats: 1000, description: null, fiat: null }, 100);
+      const created = await store.createReceive(
+        OTHER,
+        { method: 'bolt11', amountSats: 1000, description: null, fiat: null },
+        100,
+      );
       expect(created).toMatchObject({ paidAt: null, paymentId: null });
       const id = created?.id as string;
       const payment = (paymentId: string, values: string) =>
@@ -1397,7 +1410,9 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
           Promise.allSettled(Array.from({ length: 40 }, (_, index) => create(stores[index % stores.length], index)));
         const [sends, receives] = await Promise.all([
           all((one, index) => createSend(one, racer, `spark1race${index}`, 1, 10)),
-          all((one) => one.createReceive(racer, { method: 'sparkAddress', amountSats: null, description: null, fiat: null }, 10)),
+          all((one) =>
+            one.createReceive(racer, { method: 'sparkAddress', amountSats: null, description: null, fiat: null }, 10),
+          ),
         ]);
         for (const results of [sends, receives]) {
           expect(results.filter((result) => result.status === 'rejected')).toEqual([]);
