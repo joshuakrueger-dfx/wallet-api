@@ -90,6 +90,11 @@ export type ReceiveRow = {
   method: string;
   amountSats: number | null;
   description: string | null;
+  /**
+   * For an invoice asked for in fiat (migration 1799210000000-SparkReceiveFiat): the amount the user entered and the
+   * price it was converted with, once, into `amountSats`; null for one asked for in sats or without an amount.
+   */
+  fiat: SendFiat | null;
   status: string;
   paymentRequest: string | null;
   errorCode: string | null;
@@ -155,8 +160,8 @@ function sats(value: unknown): number | null {
 }
 
 const SIGN_REQUEST_COLUMNS = `"id", "job", "job_ref", "signer", "method", "request", "created_at", "expires_at"`;
-const RECEIVE_COLUMNS = `"id", "method", "amount_sats", "description", "status", "payment_request", "error_code",
-  "created_at", "updated_at"`;
+const RECEIVE_COLUMNS = `"id", "method", "amount_sats", "description", "fiat_amount", "fiat_currency", "fiat_price",
+  "fiat_price_time", "status", "payment_request", "error_code", "created_at", "updated_at"`;
 const SEND_COLUMNS = `"id", "destination", "amount_sats", "client_request_id", "fiat_amount", "fiat_currency",
   "fiat_price", "fiat_price_time", "status", "package", "sign_context", "swap_sats", "confirmed_at", "amount_sat",
   "fee_sat", "target", "lnurl_lookup_id", "lnurl_offer",
@@ -179,12 +184,25 @@ function toSignRequest(row: any): SignRequestRow {
   };
 }
 
+/** The four fiat columns of a send or a receive request: all four are set or none (the checks of the migrations). */
+function toFiat(row: any): SendFiat | null {
+  return row.fiat_amount === null
+    ? null
+    : {
+        amount: row.fiat_amount,
+        currency: row.fiat_currency,
+        price: Number(row.fiat_price),
+        priceTime: row.fiat_price_time,
+      };
+}
+
 function toReceive(row: any): ReceiveRow {
   return {
     id: row.id,
     method: row.method,
     amountSats: sats(row.amount_sats),
     description: row.description,
+    fiat: toFiat(row),
     status: row.status,
     paymentRequest: row.payment_request,
     errorCode: row.error_code,
@@ -202,16 +220,7 @@ function toSend(row: any): SendRow {
     destination: row.destination,
     amountSats: sats(row.amount_sats),
     clientRequestId: row.client_request_id,
-    // All four fiat columns are set or none (the check of the migration).
-    fiat:
-      row.fiat_amount === null
-        ? null
-        : {
-            amount: row.fiat_amount,
-            currency: row.fiat_currency,
-            price: Number(row.fiat_price),
-            priceTime: row.fiat_price_time,
-          },
+    fiat: toFiat(row),
     // Both lookup columns are set or none (the check of migration 1799200000000-SparkSendLookup).
     lnurl: row.lnurl_lookup_id === null ? null : { lookupId: row.lnurl_lookup_id, offer: row.lnurl_offer },
     status: row.status,
@@ -506,20 +515,34 @@ export class SparkStore {
   /** Inserts a receive request unless the account already has `maxOpen` open ones; undefined when refused. */
   async createReceive(
     accountId: string,
-    request: { method: string; amountSats: number | null; description: string | null },
+    request: { method: string; amountSats: number | null; description: string | null; fiat: SendFiat | null },
     maxOpen: number,
   ): Promise<ReceiveRow | undefined> {
+    const { fiat } = request;
     const [row] = await this.underRequestLock(accountId, (tx) =>
       tx.query(
         `WITH created AS (
-           INSERT INTO "spark_receive_request" ("wallet_account_id", "method", "amount_sats", "description")
-           SELECT $1::uuid, $2::text, $3::bigint, $4::text
+           INSERT INTO "spark_receive_request" ("wallet_account_id", "method", "amount_sats", "description",
+             "fiat_amount", "fiat_currency", "fiat_price", "fiat_price_time")
+           SELECT $1::uuid, $2::text, $3::bigint, $4::text, $7::numeric, $8::text, $9::double precision,
+             $10::timestamptz
            WHERE (SELECT count(*) FROM "spark_receive_request"
                   WHERE "wallet_account_id" = $1 AND "status" = 'requested') < $5
            RETURNING ${RECEIVE_COLUMNS}
          )
          SELECT created.*, pg_notify($6, created."id"::text) IS NULL AS "notified" FROM created`,
-        [accountId, request.method, request.amountSats, request.description, maxOpen, SPARK_CHANNELS.receive],
+        [
+          accountId,
+          request.method,
+          request.amountSats,
+          request.description,
+          maxOpen,
+          SPARK_CHANNELS.receive,
+          fiat?.amount ?? null,
+          fiat?.currency ?? null,
+          fiat?.price ?? null,
+          fiat?.priceTime ?? null,
+        ],
       ),
     );
     return row ? toReceive(row) : undefined;

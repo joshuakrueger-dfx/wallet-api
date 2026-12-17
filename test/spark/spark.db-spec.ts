@@ -24,6 +24,11 @@ import {
   isOpenIdentityConflict,
 } from '../../src/spark/spark.store';
 import { SPARK_SEND_LOOKUP_COLUMNS } from '../../src/migrations/1799200000000-SparkSendLookup';
+import {
+  SPARK_RECEIVE_FIAT_CHECK,
+  SPARK_RECEIVE_FIAT_COLUMNS,
+  SparkReceiveFiat1799210000000,
+} from '../../src/migrations/1799210000000-SparkReceiveFiat';
 import { VALID_SPARK_ADDRESS } from '../spark-address.fixtures';
 import { freshSchema, testDatabaseUrl } from '../sync/support/database';
 
@@ -411,6 +416,95 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       }
     });
 
+    it('lets the endpoints insert the fiat amount of a receive request, and nothing more (migration SparkReceiveFiat)', async () => {
+      const insert = (method: string, amount: string, fiat: string) =>
+        `INSERT INTO spark_receive_request (wallet_account_id, method, amount_sats, fiat_amount, fiat_currency, fiat_price, fiat_price_time)
+         VALUES ('${ACCOUNT}', '${method}', ${amount}, ${fiat})`;
+      const fiat = `'10.50', 'chf', 72000, now()`;
+      const checks: [string, string, string, string][] = [
+        [API_ROLE, insert('bolt11', '14584', fiat), 'ok', 'the endpoints convert a fiat amount of an invoice'],
+        ...SPARK_RECEIVE_FIAT_COLUMNS.map(
+          (column) =>
+            [
+              API_ROLE,
+              `UPDATE spark_receive_request SET ${column} = NULL`,
+              'denied',
+              `a receive keeps its ${column}: it is converted once`,
+            ] as [string, string, string, string],
+        ),
+        ...SPARK_RECEIVE_FIAT_COLUMNS.map(
+          (column) =>
+            [
+              SYNC_ROLE,
+              `UPDATE spark_receive_request SET ${column} = NULL`,
+              'denied',
+              `the sync service never writes ${column}`,
+            ] as [string, string, string, string],
+        ),
+      ];
+      for (const [role, sql, expected, why] of checks) {
+        const result = await tryAs(owner, role, sql);
+        expect({
+          role,
+          why,
+          result: result === 'ok' ? 'ok' : result.includes('permission denied') ? 'denied' : result,
+        }).toEqual({ role, why, result: expected });
+      }
+      const privileges: { privilege: string; columns: string[] }[] = await owner.query(
+        `SELECT privilege_type AS privilege, array_agg(column_name::text ORDER BY column_name::text) AS columns
+         FROM information_schema.column_privileges
+         WHERE table_name = 'spark_receive_request' AND grantee = $1 AND privilege_type <> 'SELECT'
+         GROUP BY privilege_type ORDER BY privilege_type`,
+        [API_ROLE],
+      );
+      expect(privileges).toEqual([
+        {
+          privilege: 'INSERT',
+          columns: ['amount_sats', 'description', 'method', 'wallet_account_id', ...SPARK_RECEIVE_FIAT_COLUMNS].sort(),
+        },
+      ]);
+      expect([...SPARK_RECEIVE_FIAT_COLUMNS]).toEqual(['fiat_amount', 'fiat_currency', 'fiat_price', 'fiat_price_time']);
+    });
+
+    it('keeps the fiat columns of a receive request all set or all empty, and only on an invoice with an amount', async () => {
+      const partial = await tryAs(
+        owner,
+        API_ROLE,
+        `INSERT INTO spark_receive_request (wallet_account_id, method, amount_sats, fiat_amount) VALUES ('${ACCOUNT}', 'bolt11', 1, 1)`,
+      );
+      expect(partial).toContain(SPARK_RECEIVE_FIAT_CHECK);
+      for (const [method, amount] of [
+        ['sparkAddress', '1'],
+        ['bolt11', 'NULL'],
+      ]) {
+        const result = await tryAs(
+          owner,
+          API_ROLE,
+          `INSERT INTO spark_receive_request (wallet_account_id, method, amount_sats, fiat_amount, fiat_currency, fiat_price, fiat_price_time)
+           VALUES ('${ACCOUNT}', '${method}', ${amount}, 1, 'chf', 1, now())`,
+        );
+        expect({ method, amount, result }).toEqual({
+          method,
+          amount,
+          result: expect.stringContaining(SPARK_RECEIVE_FIAT_CHECK),
+        });
+      }
+      for (const [column, value] of [
+        ['fiat_amount', '0'],
+        ['fiat_currency', `'gbp'`],
+        ['fiat_price', '0'],
+      ]) {
+        const values = { fiat_amount: '1', fiat_currency: `'chf'`, fiat_price: '1', [column]: value };
+        const result = await tryAs(
+          owner,
+          API_ROLE,
+          `INSERT INTO spark_receive_request (wallet_account_id, method, amount_sats, fiat_amount, fiat_currency, fiat_price, fiat_price_time)
+           VALUES ('${ACCOUNT}', 'bolt11', 1, ${values.fiat_amount}, ${values.fiat_currency}, ${values.fiat_price}, now())`,
+        );
+        expect(result).toContain('violates check constraint');
+      }
+    });
+
     it('lets both sides read every Spark table', async () => {
       for (const table of SPARK_TABLES) {
         expect(await tryAs(owner, API_ROLE, `SELECT * FROM "${table}"`)).toBe('ok');
@@ -698,19 +792,19 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
 
   describe('receive and send requests', () => {
     it('creates receive requests up to the open limit and notifies the sync service', async () => {
-      const first = await store.createReceive(ACCOUNT, { method: 'bolt11', amountSats: 1000, description: 'tea' }, 2);
+      const first = await store.createReceive(ACCOUNT, { method: 'bolt11', amountSats: 1000, description: 'tea', fiat: null }, 2);
       expect(first).toMatchObject({ method: 'bolt11', amountSats: 1000, description: 'tea', status: 'requested' });
       const second = await store.createReceive(
         ACCOUNT,
-        { method: 'sparkAddress', amountSats: null, description: null },
+        { method: 'sparkAddress', amountSats: null, description: null, fiat: null },
         2,
       );
       expect(second).toMatchObject({ amountSats: null, description: null });
       expect(
-        await store.createReceive(ACCOUNT, { method: 'bolt11', amountSats: null, description: null }, 2),
+        await store.createReceive(ACCOUNT, { method: 'bolt11', amountSats: null, description: null, fiat: null }, 2),
       ).toBeUndefined();
       expect(
-        await store.createReceive(OTHER, { method: 'bolt11', amountSats: null, description: null }, 2),
+        await store.createReceive(OTHER, { method: 'bolt11', amountSats: null, description: null, fiat: null }, 2),
       ).toBeDefined();
 
       // A request the sync service has answered no longer counts as open.
@@ -718,7 +812,7 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
         first?.id,
       ]);
       expect(
-        await store.createReceive(ACCOUNT, { method: 'bolt11', amountSats: null, description: null }, 2),
+        await store.createReceive(ACCOUNT, { method: 'bolt11', amountSats: null, description: null, fiat: null }, 2),
       ).toBeDefined();
       expect(await store.receive(ACCOUNT, first?.id as string)).toMatchObject({
         status: 'ready',
@@ -730,9 +824,48 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       expect(received.filter((entry) => entry.channel === SPARK_CHANNELS.receive)).toHaveLength(4);
     });
 
+    it('stores and answers the fiat amount of a receive request, and none for one in sats', async () => {
+      const priceTime = new Date('2026-12-17T10:00:00.000Z');
+      const fiat = { amount: '10.5', currency: 'eur', price: 70123.45, priceTime };
+      const created = await store.createReceive(
+        ACCOUNT,
+        { method: 'bolt11', amountSats: 14974, description: null, fiat },
+        100,
+      );
+      const stored = { amount: '10.50', currency: 'eur', price: 70123.45, priceTime };
+      expect(created).toMatchObject({ amountSats: 14974, fiat: stored });
+      expect(await store.receive(ACCOUNT, created?.id as string)).toMatchObject({ amountSats: 14974, fiat: stored });
+      const plain = await store.createReceive(
+        ACCOUNT,
+        { method: 'bolt11', amountSats: 1000, description: null, fiat: null },
+        100,
+      );
+      expect(plain?.fiat).toBeNull();
+      expect((await store.receive(ACCOUNT, plain?.id as string))?.fiat).toBeNull();
+    });
+
+    it('migrates the fiat columns of a receive request down and up again', async () => {
+      const runner = owner.createQueryRunner();
+      const columns = async () =>
+        (
+          await owner.query(
+            `SELECT column_name FROM information_schema.columns
+             WHERE table_name = 'spark_receive_request' AND column_name LIKE 'fiat%' ORDER BY column_name`,
+          )
+        ).map((row: { column_name: string }) => row.column_name);
+      try {
+        await new SparkReceiveFiat1799210000000().down(runner);
+        expect(await columns()).toEqual([]);
+        await new SparkReceiveFiat1799210000000().up(runner);
+        expect(await columns()).toEqual([...SPARK_RECEIVE_FIAT_COLUMNS]);
+      } finally {
+        await runner.release();
+      }
+    });
+
     it('answers the payment of the invoice of a receive request once the sync service has stored it', async () => {
       const INVOICE = 'lnbc1paidinvoice';
-      const created = await store.createReceive(OTHER, { method: 'bolt11', amountSats: 1000, description: null }, 100);
+      const created = await store.createReceive(OTHER, { method: 'bolt11', amountSats: 1000, description: null, fiat: null }, 100);
       expect(created).toMatchObject({ paidAt: null, paymentId: null });
       const id = created?.id as string;
       const payment = (paymentId: string, values: string) =>
@@ -789,7 +922,7 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
       // A Spark address is not paid once: a request for one never answers a payment.
       const address = await store.createReceive(
         OTHER,
-        { method: 'sparkAddress', amountSats: null, description: null },
+        { method: 'sparkAddress', amountSats: null, description: null, fiat: null },
         100,
       );
       await sync.query(`UPDATE spark_receive_request SET status = 'ready', payment_request = $2 WHERE id = $1`, [
@@ -1264,7 +1397,7 @@ describe('Spark tables, grants and the store of the endpoints (step S1)', () => 
           Promise.allSettled(Array.from({ length: 40 }, (_, index) => create(stores[index % stores.length], index)));
         const [sends, receives] = await Promise.all([
           all((one, index) => createSend(one, racer, `spark1race${index}`, 1, 10)),
-          all((one) => one.createReceive(racer, { method: 'sparkAddress', amountSats: null, description: null }, 10)),
+          all((one) => one.createReceive(racer, { method: 'sparkAddress', amountSats: null, description: null, fiat: null }, 10)),
         ]);
         for (const results of [sends, receives]) {
           expect(results.filter((result) => result.status === 'rejected')).toEqual([]);

@@ -115,6 +115,7 @@ const receiveRow = {
   method: 'bolt11',
   amountSats: 1000,
   description: null,
+  fiat: null,
   status: 'requested',
   paymentRequest: null,
   errorCode: null,
@@ -534,25 +535,153 @@ describe('SparkService payments, receive and send', () => {
     await expect(
       service.createReceive(ACCOUNT, { method: 'bolt11', amountSats: 1000, description: 'tea' }),
     ).resolves.toEqual({
-      ...receiveRow,
+      id: ID,
+      method: 'bolt11',
+      amountSats: 1000,
+      description: null,
+      status: 'requested',
+      paymentRequest: null,
+      errorCode: null,
       invoiceExpiresAt: null,
       paid: false,
       paidAt: null,
       paymentId: null,
+      amountFiat: null,
+      rate: null,
       createdAt: AT.toISOString(),
       updatedAt: AT.toISOString(),
     });
     expect(store.createReceive).toHaveBeenCalledWith(
       ACCOUNT,
-      { method: 'bolt11', amountSats: 1000, description: 'tea' },
+      { method: 'bolt11', amountSats: 1000, description: 'tea', fiat: null },
       SPARK_LIMITS.maxOpenRequests,
     );
     await service.createReceive(ACCOUNT, { method: 'sparkAddress' });
     expect(store.createReceive).toHaveBeenLastCalledWith(
       ACCOUNT,
-      { method: 'sparkAddress', amountSats: null, description: null },
+      { method: 'sparkAddress', amountSats: null, description: null, fiat: null },
       SPARK_LIMITS.maxOpenRequests,
     );
+    // No price is read for a request without an amount in fiat.
+    expect(store.quote).not.toHaveBeenCalled();
+  });
+
+  describe('an invoice asked for in fiat', () => {
+    const FIAT = { amount: '10.50', currency: 'chf' };
+    // 10.50 CHF at 72514.31 CHF per bitcoin: 14479.86... sats, rounded up.
+    const SATS = 14480;
+
+    it('converts the amount to sats once with the current price, rounded up, and keeps amount and price', async () => {
+      const { service, store } = setup();
+      store.quote.mockResolvedValue(QUOTE);
+      store.createReceive.mockImplementation(async (_account: string, request: { amountSats: number; fiat: unknown }) => ({
+        ...receiveRow,
+        amountSats: request.amountSats,
+        fiat: request.fiat,
+      }));
+      const answer = await service.createReceive(ACCOUNT, { method: 'bolt11', amountFiat: FIAT, description: 'tea' });
+      expect(store.quote).toHaveBeenCalledWith('chf');
+      expect(store.createReceive).toHaveBeenCalledWith(
+        ACCOUNT,
+        {
+          method: 'bolt11',
+          amountSats: SATS,
+          description: 'tea',
+          fiat: { amount: '10.50', currency: 'chf', price: QUOTE.price, priceTime: QUOTE.sourceTime },
+        },
+        SPARK_LIMITS.maxOpenRequests,
+      );
+      expect(answer).toMatchObject({
+        amountSats: SATS,
+        amountFiat: { amount: '10.50', currency: 'chf' },
+        rate: { currency: 'chf', price: QUOTE.price, time: QUOTE.sourceTime.toISOString() },
+      });
+      // The row's fiat is answered as amountFiat and rate only.
+      expect(answer).not.toHaveProperty('fiat');
+    });
+
+    it('converts with the price of the currency the user entered', async () => {
+      const { service, store } = setup();
+      store.quote.mockImplementation(async (currency: string) =>
+        currency === 'eur' ? { ...QUOTE, price: 50000 } : QUOTE,
+      );
+      store.createReceive.mockResolvedValue(receiveRow);
+      await service.createReceive(ACCOUNT, { method: 'bolt11', amountFiat: { amount: '10', currency: 'eur' } });
+      // 10 EUR at 50000 EUR per bitcoin: exactly 20000 sats.
+      expect(store.createReceive).toHaveBeenCalledWith(
+        ACCOUNT,
+        expect.objectContaining({ amountSats: 20000, fiat: expect.objectContaining({ currency: 'eur', price: 50000 }) }),
+        SPARK_LIMITS.maxOpenRequests,
+      );
+    });
+
+    it('answers the stored amount and price when the request is read again', async () => {
+      const { service, store } = setup();
+      store.receive.mockResolvedValue({
+        ...receiveRow,
+        amountSats: SATS,
+        fiat: { amount: '10.50', currency: 'eur', price: 70000, priceTime: AT },
+      });
+      await expect(service.receive(ACCOUNT, ID)).resolves.toMatchObject({
+        amountSats: SATS,
+        amountFiat: { amount: '10.50', currency: 'eur' },
+        rate: { currency: 'eur', price: 70000, time: AT.toISOString() },
+      });
+    });
+
+    it('refuses an amount in sats and in fiat at once, before any price is read', async () => {
+      const { service, store } = setup();
+      store.quote.mockResolvedValue(QUOTE);
+      expect(
+        await code(service.createReceive(ACCOUNT, { method: 'bolt11', amountSats: 1000, amountFiat: FIAT })),
+      ).toEqual({ status: 400, code: 'SparkAmountConflict' });
+      expect(store.quote).not.toHaveBeenCalled();
+      expect(store.createReceive).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a malformed amount', { amount: '10.505', currency: 'chf' }],
+      ['a zero amount', { amount: '0', currency: 'chf' }],
+      ['an unknown currency', { amount: '10', currency: 'gbp' }],
+      ['no currency', { amount: '10' }],
+    ])('refuses %s with 400 SparkAmountInvalid', async (_label, amountFiat) => {
+      const { service, store } = setup();
+      store.quote.mockResolvedValue(QUOTE);
+      expect(await code(service.createReceive(ACCOUNT, { method: 'bolt11', amountFiat }))).toEqual({
+        status: 400,
+        code: 'SparkAmountInvalid',
+      });
+      expect(store.createReceive).not.toHaveBeenCalled();
+    });
+
+    it('refuses an amount in fiat for the Spark address', async () => {
+      const { service, store } = setup();
+      store.quote.mockResolvedValue(QUOTE);
+      expect(await code(service.createReceive(ACCOUNT, { method: 'sparkAddress', amountFiat: FIAT }))).toEqual({
+        status: 400,
+        code: 'SparkAmountInvalid',
+      });
+      expect(store.quote).not.toHaveBeenCalled();
+      expect(store.createReceive).not.toHaveBeenCalled();
+    });
+
+    it('answers 503 PricesNotSynced without a price, and once the price is older than 60 seconds', async () => {
+      const { service, store } = setup();
+      const request = { method: 'bolt11' as const, amountFiat: FIAT };
+      expect(await code(service.createReceive(ACCOUNT, request))).toEqual({ status: 503, code: 'PricesNotSynced' });
+      store.quote.mockResolvedValue({ ...QUOTE, syncedAt: new Date(NOW - 60_001) });
+      expect(await code(service.createReceive(ACCOUNT, request))).toEqual({ status: 503, code: 'PricesNotSynced' });
+      expect(store.createReceive).not.toHaveBeenCalled();
+    });
+
+    it('refuses an amount worth more than all bitcoin at the current price', async () => {
+      const { service, store } = setup();
+      store.quote.mockResolvedValue({ ...QUOTE, price: 0.01 });
+      expect(
+        await code(service.createReceive(ACCOUNT, { method: 'bolt11', amountFiat: { amount: '999999999', currency: 'chf' } })),
+      ).toEqual({ status: 400, code: 'SparkAmountInvalid' });
+      expect(store.createReceive).not.toHaveBeenCalled();
+    });
   });
 
   it('refuses a receive request beyond the open limit', async () => {

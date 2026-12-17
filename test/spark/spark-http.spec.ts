@@ -325,7 +325,20 @@ describe('Spark routes while the spark family is on', () => {
     expect(service.receive).toHaveBeenCalledWith(ACCOUNT, ID);
   });
 
+  it('hands an amount in fiat of a receive request to the service as it came', async () => {
+    const response = await request(baseUrl, 'POST', '/v1/wallet/spark/receive', {
+      method: 'bolt11',
+      amountFiat: { amount: '10.50', currency: 'chf' },
+    });
+    expect(response.status).toBe(201);
+    expect(service.createReceive).toHaveBeenCalledWith(ACCOUNT, {
+      method: 'bolt11',
+      amountFiat: { amount: '10.50', currency: 'chf' },
+    });
+  });
+
   it.each([
+    ['an amount in fiat that is no object', { method: 'bolt11', amountFiat: '10.50' }],
     ['another method', { method: 'onchain' }],
     ['a zero amount', { method: 'bolt11', amountSats: 0 }],
     ['a fractional amount', { method: 'bolt11', amountSats: 1.5 }],

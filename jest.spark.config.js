@@ -16,6 +16,7 @@ module.exports = {
     'src/migrations/1799170000000-SparkSendRenew.ts',
     'src/migrations/1799180000000-SparkSendSignContext.ts',
     'src/migrations/1799200000000-SparkSendLookup.ts',
+    'src/migrations/1799210000000-SparkReceiveFiat.ts',
   ],
   coverageReporters: ['text', 'text-summary'],
   coverageThreshold: { global: { branches: 100, functions: 100, lines: 100, statements: 100 } },

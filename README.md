@@ -362,8 +362,8 @@ backed by a mainnet network of the registry with the same name and family.
 
 The Breez SDK runs in the sync service; the device only signs ([docs/spark-spike.md](docs/spark-spike.md)). These
 routes connect the two through the database of wallet-api only: they read and write the Spark tables of migrations
-`1798200000000-SparkWallet`, `1798360000000-SparkIdentityProof`, `1799170000000-SparkSendRenew`, and
-`1799180000000-SparkSendSignContext`, read the current
+`1798200000000-SparkWallet`, `1798360000000-SparkIdentityProof`, `1799170000000-SparkSendRenew`,
+`1799180000000-SparkSendSignContext`, and `1799210000000-SparkReceiveFiat`, read the current
 price the sync service keeps (`price_quote`, for a send amount in fiat), and reach nothing else.
 
 A Spark identity is bound to an account only when the device proves that it holds the identity key: storing the Spark
@@ -396,7 +396,7 @@ lookup), then the session (401 without a valid session), then body and parameter
 | `POST /v1/wallet/spark/sign-requests/:id/answer`  | stores the device's answer (204)                                                                                                |
 | `POST /v1/wallet/spark/sign-requests/:id/refusal` | stores the device's refusal, a short code only (204)                                                                            |
 | `GET /v1/wallet/spark/payments`                   | the payment history, `offset` 0–10000, `limit` 1–100                                                                            |
-| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`)                                                                                  |
+| `POST /v1/wallet/spark/receive`                   | a receive request (`bolt11` or `sparkAddress`); an invoice's amount in sats or fiat                                             |
 | `GET /v1/wallet/spark/receive/:id`                | its status and, once ready, the invoice or address                                                                              |
 | `POST /v1/wallet/spark/send`                      | a send request (Spark address with amount, or BOLT11 invoice), amount in sats or fiat, with a request id                        |
 | `GET /v1/wallet/spark/send/:id`                   | its status and, once prepared, the package the device checks and signs with its sign context, or the leaf swap to confirm first |
@@ -423,8 +423,8 @@ Error codes of these routes, besides `WalletFamilyDisabled`, `SessionRequired`, 
 | `SparkTooManyOpenRequests`    | 429    | the account already has 10 open receive requests, or 10 open sends                          |
 | `SparkDestinationUnsupported` | 400    | the destination is neither a mainnet Spark address nor a mainnet BOLT11 invoice             |
 | `SparkAmountRequired`         | 400    | a send to a Spark address has no amount                                                     |
-| `SparkAmountConflict`         | 400    | a send with `amountSats` and `amountFiat` at once                                           |
-| `SparkAmountInvalid`          | 400    | `amountFiat` is malformed, or is worth more than all bitcoin at the current price           |
+| `SparkAmountConflict`         | 400    | a send or a receive with `amountSats` and `amountFiat` at once                              |
+| `SparkAmountInvalid`          | 400    | `amountFiat` is malformed, worth more than all bitcoin, or given for a Spark-address receive |
 | `SparkInvoiceSendOpen`        | 409    | the account has a send to this invoice that is open or not settled yet; `sendId` names it   |
 | `SparkInvoiceExpired`         | 410    | the invoice of a new send, or of a send to renew, has expired                               |
 | `SparkRequestIdConflict`      | 409    | `clientRequestId` belongs to a send of the account with another destination or amount       |
@@ -2300,10 +2300,25 @@ stored as; no floating-point arithmetic).
   "paid": true,
   "paidAt": "2026-12-11T12:03:10.000Z",
   "paymentId": "0198f1c2-...",
+  "amountFiat": null,
+  "rate": null,
   "createdAt": "2026-12-11T12:00:00.000Z",
   "updatedAt": "2026-12-11T12:00:02.000Z"
 }
 ```
+
+**An invoice in fiat.** `POST receive` with `method` `bolt11` takes the amount in sats (`amountSats`) or in fiat
+(`amountFiat`, `{ "amount": "10.50", "currency": "chf" }`, the form and currencies of a send's `amountFiat`), never
+both (400 `SparkAmountConflict`). An amount in fiat is converted to sats here, once, with the current price of
+`price_quote` (rounded up to the next sat, as for a send; 503 `PricesNotSynced` without a price of the last 60
+seconds), and the invoice the sync service makes asks for exactly those sats. The request keeps the amount and the price
+(migration `1799210000000-SparkReceiveFiat`; the endpoints insert them and nobody changes them) and answers them as
+`amountFiat` (`{ amount, currency }`, two decimal places) and `rate` (`{ currency, price, time }`, the price of one
+bitcoin and its source time), both `null` for a request in sats or without an amount. A malformed `amountFiat`, one
+worth more than all bitcoin, and any `amountFiat` with `method` `sparkAddress` (an address is no request for one
+amount) answer 400 `SparkAmountInvalid`. The device checks before it shows the invoice that its amount is the answered
+`amountSats` and that these sats are the fiat amount at the answered price (DFXswiss/packages, `receive` of the device
+session).
 
 Every field is always present. New next to the request itself:
 

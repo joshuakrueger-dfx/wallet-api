@@ -147,7 +147,7 @@ describe('Spark sync statements as wallet_sync (step S2)', () => {
     await owner.query('INSERT INTO wallet_account (id) VALUES ($1)', [account]);
     const created = await endpoints.createReceive(
       account,
-      { method: 'bolt11', amountSats: 1000, description: 'tea' },
+      { method: 'bolt11', amountSats: 1000, description: 'tea', fiat: null },
       10,
     );
     const id = created?.id as string;

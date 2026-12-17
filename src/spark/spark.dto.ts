@@ -112,6 +112,15 @@ export class CreateSparkReceiveDto {
   @Max(MAX_SATS)
   amountSats?: number;
 
+  /**
+   * For `bolt11` only, the amount in fiat instead of `amountSats`: `{ amount, currency }` as for a send. Only the JSON
+   * type is checked here; the service converts it to sats with the current price and answers 400 `SparkAmountInvalid`
+   * for a malformed one or one with `sparkAddress`, and 400 `SparkAmountConflict` when `amountSats` is given as well.
+   */
+  @IsOptional()
+  @IsObject()
+  amountFiat?: unknown;
+
   @IsOptional()
   @IsString()
   @MaxLength(MAX_DESCRIPTION_LENGTH)

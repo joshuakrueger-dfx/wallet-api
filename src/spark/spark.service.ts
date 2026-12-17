@@ -96,8 +96,27 @@ function paymentView(row: PaymentRow) {
   return { ...row, paidAt: iso(row.paidAt) };
 }
 
+/** An amount entered in fiat as the routes answer it: the amount, and the price it was converted with (`rate`). */
+function fiatView(fiat: SendFiat | null) {
+  return {
+    amountFiat: fiat ? { amount: fiat.amount, currency: fiat.currency } : null,
+    rate: fiat ? { currency: fiat.currency, price: fiat.price, time: iso(fiat.priceTime) } : null,
+  };
+}
+
+/**
+ * A receive request as the routes answer it: the row, what the invoice says about itself (expiry, paid), and for an
+ * invoice asked for in fiat that amount and the price its sats were computed with, so the client shows both.
+ */
 function receiveView(row: ReceiveRow) {
-  return { ...row, ...receiveStatus(row), createdAt: iso(row.createdAt), updatedAt: iso(row.updatedAt) };
+  const { fiat, ...receive } = row;
+  return {
+    ...receive,
+    ...receiveStatus(row),
+    ...fiatView(fiat),
+    createdAt: iso(row.createdAt),
+    updatedAt: iso(row.updatedAt),
+  };
 }
 
 /** When the invoice of a stored destination expires; null for a Spark address, and for text the decoder does not read. */
@@ -141,8 +160,7 @@ function sendView(row: SendRow) {
     // destination), the metadata and its hash, merchant, fiat, quote and expiry, and the link, host, link id and
     // callback with which it can ask the DFX API for the same invoice itself (section 3, open decision D1).
     lnurl: lnurl ? { lookupId: lnurl.lookupId, offer: lnurl.offer } : null,
-    amountFiat: fiat ? { amount: fiat.amount, currency: fiat.currency } : null,
-    rate: fiat ? { currency: fiat.currency, price: fiat.price, time: iso(fiat.priceTime) } : null,
+    ...fiatView(fiat),
     createdAt: iso(row.createdAt),
     preparedAt: iso(row.preparedAt),
     signedAt: iso(row.signedAt),
@@ -294,16 +312,31 @@ export class SparkService {
     return { payments: rows.map(paymentView) };
   }
 
+  /**
+   * Stores a receive request. An invoice may be asked for in sats or in fiat (`amountFiat`, never both): an amount in
+   * fiat is converted to sats here, once, with the current price of `price_quote` (rounded up, as for a send), and the
+   * request keeps the amount and the price; the invoice the sync service makes asks for those sats. A Spark address
+   * takes no amount in fiat (400 `SparkAmountInvalid`): it is no request for one amount.
+   */
   async createReceive(
     accountId: string,
-    request: { method: 'bolt11' | 'sparkAddress'; amountSats?: number; description?: string },
+    request: { method: 'bolt11' | 'sparkAddress'; amountSats?: number; amountFiat?: unknown; description?: string },
   ) {
+    if (request.amountSats !== undefined && request.amountFiat !== undefined) {
+      throw WalletErrors.sparkAmountConflict();
+    }
+    const amountFiat = request.amountFiat === undefined ? null : readFiatAmount(request.amountFiat);
+    if (amountFiat === undefined || (amountFiat && request.method !== 'bolt11')) {
+      throw WalletErrors.sparkAmountInvalid();
+    }
+    const fiat = amountFiat ? await this.convert(amountFiat) : null;
     const row = await this.store.createReceive(
       accountId,
       {
         method: request.method,
-        amountSats: request.amountSats ?? null,
+        amountSats: fiat ? fiat.amountSats : (request.amountSats ?? null),
         description: request.description ?? null,
+        fiat: fiat ? fiat.stored : null,
       },
       SPARK_LIMITS.maxOpenRequests,
     );
@@ -454,8 +487,8 @@ export class SparkService {
 
   /**
    * Converts a fiat amount to sats with the current price the sync service keeps. A missing price, or one older than
-   * the price routes call fresh, answers 503 `PricesNotSynced`, the code of those routes: a send is never converted
-   * with a stale price.
+   * the price routes call fresh, answers 503 `PricesNotSynced`, the code of those routes: a send or a receive is never
+   * converted with a stale price.
    */
   private async convert(amountFiat: FiatAmount): Promise<{ amountSats: number; stored: SendFiat }> {
     const quote = await this.store.quote(amountFiat.currency);
