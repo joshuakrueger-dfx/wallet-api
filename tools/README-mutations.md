@@ -29,9 +29,11 @@ fails.
   the size limit, nothing sent to a host that is not listed;
 - `lnurl-target.ts` (T01 to T08): LNURL-withdraw, -auth and -channel, `lnurlp://` as https, the bech32 checksum and
   padding, the Lightning-address path, only DFX payment-link URLs as plain URLs, the id of a callback;
-- `lnurl-resolver.ts` (R01 to R24): the choice of the Lightning method, the fixed amount, the quote's and the invoice's
+- `lnurl-resolver.ts` (R01 to R28): the choice of the Lightning method, the fixed amount, the quote's and the invoice's
   expiry, the amount the user saw, the range of a chosen amount, the invoice's amount, description hash, network and
-  payment hash, the callback's origin and quote, LNURL errors, metadata, the meaning of a 404;
+  payment hash, the callback's origin and quote, LNURL errors, metadata, the meaning of a 404; and the two LNURL errors
+  of an own Lightning address of a DFX wallet (R25 to R28: read as refused, taken in other letters or with more text,
+  named the other way round);
 - `bolt11.ts` (B01 to B03) and `destination.ts` (D01 to D10): the hash fields, and the host list, the spark and lookup
   switches and the answer for LNURL-withdraw in the destination check; for the LNURL-pay or Lightning address in the
   `lightning` parameter of a BIP-21 URI next to an address (D05 to D10): the spark and lookup switches, a host that is

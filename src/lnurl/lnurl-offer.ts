@@ -44,7 +44,9 @@ export type ScanToPayOffer = {
 /**
  * Why a target was not resolved. `noLightning` (an OpenCryptoPay link without an available Lightning method) and
  * `notPayRequest` (LNURL-withdraw, -auth, -channel) are the wallet's "not supported" states; `amountChanged` comes
- * with the offer of the new amount.
+ * with the offer of the new amount. `receiverOffline` and `notAvailableYet` are the LNURL errors of an own Lightning
+ * address of a DFX wallet (`LIGHTNING_ADDRESS_LNURL_REASONS`): its wallet is not open, or the address cannot be paid
+ * yet; any other LNURL error is `refused`.
  */
 export const LNURL_FAILURES = [
   'hostNotAllowed',
@@ -58,6 +60,8 @@ export const LNURL_FAILURES = [
   'amountChanged',
   'amountOutOfRange',
   'invoiceMismatch',
+  'receiverOffline',
+  'notAvailableYet',
 ] as const;
 
 export type LnurlFailure = (typeof LNURL_FAILURES)[number];

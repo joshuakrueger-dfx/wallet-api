@@ -123,4 +123,7 @@ service cannot make an address invoice with the device's preimage through the SD
 3. the SDK's own LNURL server for the domain, which makes the preimage itself (offline mode, the trust of section 4).
 
 Until one is chosen, the callback answers `Payments to this Lightning address are not available yet` while the
-device's session is live, and `receiver offline` while it is not.
+device's session is live, and `receiver offline` while it is not. A payer with a DFX wallet sees which: wallet-api's
+lookup answers exactly these two reasons as `notAvailableYet` and `receiverOffline` (`LIGHTNING_ADDRESS_LNURL_REASONS`
+in `lightning-address-defaults.ts`, the one place both sides read them), not as `refused` (Full-Stack test stage 3,
+case 3). Any other LNURL error stays `refused`.

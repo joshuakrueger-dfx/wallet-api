@@ -1,3 +1,5 @@
+import { LIGHTNING_ADDRESS_DEFAULTS } from '../../../src/lightning-address/lightning-address-defaults';
+import { LNURL_INVOICE_UNAVAILABLE, lnurlError } from '../../../src/lightning-address/lightning-address.service';
 import { LNURL_FAILURES } from '../../../src/lnurl/lnurl-offer';
 import { LnurlTarget } from '../../../src/lnurl/lnurl-target';
 import { LnurlRequestError } from '../../../src/sync/lnurl/lnurl-client';
@@ -323,6 +325,34 @@ describe('the pay request', () => {
   it('answers refused for an LNURL error', async () => {
     expect(await code({ status: 'ERROR', reason: 'Payment link not found' })).toBe('refused');
   });
+});
+
+// The invoice callback of an own Lightning address of a DFX wallet (src/lightning-address, step L2) answers an LNURL
+// error with one of two reasons; the lookup names them, so the payer sees what is the case instead of `refused`.
+describe('the LNURL errors of an own Lightning address of a DFX wallet', () => {
+  const offline = lnurlError(200, LIGHTNING_ADDRESS_DEFAULTS.offlineReason).body;
+  const notYet = lnurlError(200, LNURL_INVOICE_UNAVAILABLE).body;
+
+  it('names a receiver whose wallet is offline and an address that cannot be paid yet, at the callback', async () => {
+    expect(await code(ocpPayRequest(), offline)).toBe('receiverOffline');
+    expect(await code(ocpPayRequest(), notYet)).toBe('notAvailableYet');
+    expect(LNURL_FAILURES).toEqual(expect.arrayContaining(['receiverOffline', 'notAvailableYet']));
+  });
+
+  it('names them at the pay request as well', async () => {
+    expect(await code(offline)).toBe('receiverOffline');
+    expect(await code(notYet)).toBe('notAvailableYet');
+  });
+
+  it.each([
+    ['another reason', { status: 'ERROR', reason: 'receiver busy' }],
+    ['the reason in other letters', { status: 'ERROR', reason: 'Receiver offline' }],
+    ['the reason with more text', { status: 'ERROR', reason: `${LNURL_INVOICE_UNAVAILABLE}.` }],
+    ['no reason', { status: 'ERROR' }],
+    ['a reason that is no text', { status: 'ERROR', reason: ['receiver offline'] }],
+  ])('keeps refused for %s', async (_name, answer) => {
+    expect(await code(ocpPayRequest(), answer)).toBe('refused');
+  });
 
   it('refuses a callback on another origin than the link, or none', async () => {
     for (const callback of [
@@ -407,6 +437,8 @@ describe('the failure codes', () => {
       'amountChanged',
       'amountOutOfRange',
       'invoiceMismatch',
+      'receiverOffline',
+      'notAvailableYet',
     ]);
   });
 });

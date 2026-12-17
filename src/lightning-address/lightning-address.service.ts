@@ -17,7 +17,7 @@ export const RESERVED_USERNAMES: readonly string[] = DEFAULTS.reserved;
  * one whose description hash is the SHA-256 of the metadata (LUD-06), and the Breez SDK's receive (`receivePayment`,
  * up to 0.32.0) sets only a memo. Step L3 of docs/lightning-address.md needs a decision first.
  */
-export const LNURL_INVOICE_UNAVAILABLE = 'Payments to this Lightning address are not available yet';
+export const LNURL_INVOICE_UNAVAILABLE = DEFAULTS.notAvailableReason;
 
 /** The answer for a username without an active address on the domain, or without a domain. */
 export const UNKNOWN_ADDRESS = 'Unknown Lightning address';

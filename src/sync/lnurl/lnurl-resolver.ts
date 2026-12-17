@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { LIGHTNING_ADDRESS_LNURL_REASONS } from '../../lightning-address/lightning-address-defaults';
 import { LnurlFailure, LnurlResolution, ScanToPayOffer } from '../../lnurl/lnurl-offer';
 import { LnurlTarget, lnurlpId } from '../../lnurl/lnurl-target';
 import { bolt11ExpiresAt } from '../../spark/bolt11';
@@ -50,10 +51,14 @@ function msat(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fail('malformedAnswer');
 }
 
-/** The LNURL error form `{ status: 'ERROR', reason }` (LUD-06), for both answers. */
+/**
+ * The LNURL error form `{ status: 'ERROR', reason }` (LUD-06), for both answers: `refused`, except for exactly one of
+ * the reasons of an own Lightning address of a DFX wallet (`LIGHTNING_ADDRESS_LNURL_REASONS`), which is named.
+ */
 function assertNoLnurlError(answer: Record<string, unknown>): void {
   if (typeof answer.status === 'string' && answer.status.toUpperCase() === 'ERROR') {
-    fail('refused');
+    const own = Object.entries(LIGHTNING_ADDRESS_LNURL_REASONS).find(([, reason]) => answer.reason === reason);
+    fail(own ? (own[0] as LnurlFailure) : 'refused');
   }
 }
 

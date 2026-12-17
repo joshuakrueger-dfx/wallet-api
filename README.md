@@ -214,7 +214,9 @@ the listed host (`src/config/lnurl-hosts.ts`, without a login, `src/sync/lnurl/`
 - The lookup: `id`, `kind` (`lnurlPay`, `lightningAddress`), `target`, `address`, `amountSats`, `seenAmountSats`,
   `status` (`pending`, `invoice`, `amountRequired`, `failed`), `errorCode` (the codes of `src/lnurl/lnurl-offer.ts`,
   among them `noLightning`, `notPayRequest`, `hostNotAllowed`, `expired`, `amountChanged`, `amountOutOfRange`,
-  `nothingToPay`), `offer` (merchant, metadata, description, fiat and sats, quote, link id, callback, the checked
+  `nothingToPay`; `refused` for an LNURL error of the receiver's server, except the two of an own Lightning address of
+  a DFX wallet, section "Lightning address": `receiverOffline` and `notAvailableYet`), `offer` (merchant, metadata,
+  description, fiat and sats, quote, link id, callback, the checked
   invoice and the earliest expiry), `requestedAt`, `resolvedAt`. A lookup that is still pending after 60 seconds ends
   `failed` with `unreachable`; lookups are removed after 24 hours.
 
@@ -2418,8 +2420,11 @@ address, and its public LNURL-pay answers (L2). The domain is the deployment's `
 (none in code); without it `GET` answers `address` null and the public routes answer 404. The deployment maps
 `https://<domain>/.well-known/lnurlp/<username>` to `/v1/wallet/lnurlp/<username>`. The invoice callback checks the
 amount (whole sats, 1 to 1,000,000 sats; 400 otherwise) and answers the LNURL error `receiver offline` while the
-account's device session is not live; it makes no invoice yet (L3 is blocked by the SDK's receive, that document,
-section 7). Every open default is in `LIGHTNING_ADDRESS_DEFAULTS` (section 6 of that document). The routes answer from
+account's device session is not live, and `Payments to this Lightning address are not available yet` while it is: it
+makes no invoice yet (L3 is blocked by the SDK's receive, that document, section 7). A DFX wallet that pays the
+address is told which: the lookup of scan to pay answers these two LNURL errors, and only these exact reasons, with
+the codes `receiverOffline` and `notAvailableYet` (`LIGHTNING_ADDRESS_LNURL_REASONS`) instead of `refused`. Every open
+default is in `LIGHTNING_ADDRESS_DEFAULTS` (section 6 of that document). The routes answer from
 the database only.
 
 **Guard order:** the spark family (403 `WalletFamilyDisabled`), then the feature `lightningAddress` (403

@@ -34,6 +34,8 @@ export const LIGHTNING_ADDRESS_DEFAULTS = Object.freeze({
   /** L-e offline behaviour: no invoice while the device's session is not live (online-only); the payer is told so. */
   offlineInvoices: false,
   offlineReason: 'receiver offline',
+  /** The reason of the invoice callback while the session is live, until L3 makes the invoice. */
+  notAvailableReason: 'Payments to this Lightning address are not available yet',
   /** L-f amount limits of the LNURL-pay answer, in millisatoshi: 1 sat to 1,000,000 sats. */
   minSendableMsat: 1_000,
   maxSendableMsat: 1_000_000_000,
@@ -41,4 +43,14 @@ export const LIGHTNING_ADDRESS_DEFAULTS = Object.freeze({
   commentAllowed: 0,
   /** L-h description the payer sees: `Pay to <address>` (the SDK's default). */
   description: (address: string): string => `Pay to ${address}`,
+});
+
+/**
+ * The LNURL errors of the invoice callback of an own Lightning address, by the code wallet-api's lookup answers for
+ * them (src/sync/lnurl/lnurl-resolver.ts), so a payer with a DFX wallet is told what is the case instead of `refused`.
+ * The lookup recognises only these exact reasons; any other LNURL error stays `refused`.
+ */
+export const LIGHTNING_ADDRESS_LNURL_REASONS = Object.freeze({
+  receiverOffline: LIGHTNING_ADDRESS_DEFAULTS.offlineReason,
+  notAvailableYet: LIGHTNING_ADDRESS_DEFAULTS.notAvailableReason,
 });
