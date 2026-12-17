@@ -65,6 +65,13 @@ pending payment named completed or processing, a payment left out, a leg of zero
 entry id, and the module that does not follow the spark family or reads another one. They run with
 `--config jest.sync.config.js --tests test/sync/dfx` and `SYNC_TEST_DATABASE_URL`.
 
+`tools/mutations-w.json` lists the variants of the Spark wallet in the portfolio (W01 to W18): the wallet not valued
+while the spark family is on or valued while it is off, no wallet part, balance, payments or payment status in the
+keys or the sync time in them, the fee of a send not taken, pending payments or another account's counted, the opening
+entry at the newest payment or none, an unknown balance as 0, a test value on mainnet, the route that never or always
+counts the wallet, and another family read. They run with
+`--config jest.sync.config.js --tests test/portfolio/portfolio-spark` and `SYNC_TEST_DATABASE_URL`.
+
 ## Run
 
 From the root of the repository, after `npm ci`:

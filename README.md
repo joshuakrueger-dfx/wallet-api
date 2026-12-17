@@ -2166,6 +2166,17 @@ the fiat sync: `syncing` before the first sync of the linked account (its balanc
 the last sync is older than five minutes (then `syncedAt` is no later than that sync), else `synced`. While either
 switch is off, the link is no wallet of the portfolio and nothing of this paragraph applies.
 
+The account's Spark wallet (Lightning) is part of the portfolio while the spark family is on (`walletFamilies.spark`,
+`src/config/environments/<env>.ts`; with `portfolioHistory`): the asset `Spark:BTC` of the registry with the source
+`spark`, a balance in sats, valued like BTC. It is a wallet of the account once the sync service keeps its state
+(`spark_wallet_state`); its balance is the last balance the sync service stored, `syncing` (never 0) before the first.
+The balance changes only with a sync of the wallet, which runs while the device's session is live, and payments to the
+wallet wait for the device to claim them, so the last stored balance is answered as current. Its history counts each
+completed payment at its time (a receive with its amount, a send with its amount and its fee, every payment method); what
+the payments do not explain opens at the oldest payment, or without payments at the last sync. A sync that changes
+neither the balance nor a payment makes no account due. While the family is off, `spark_wallet_state` and
+`spark_payment` are not read and the portfolio is the same as without them.
+
 ### `GET portfolio`
 
 `GET /v1/wallet/portfolio?currency=chf|eur|usd`. Response 200:
