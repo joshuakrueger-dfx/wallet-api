@@ -151,7 +151,7 @@ describe('POST and GET /v1/wallet/lnurl/lookups', () => {
         expect((await call('POST', '', body)).status).toBe(400);
       }
       expect(store.create).not.toHaveBeenCalled();
-      expect(await codeOf(await call('POST', '', { input: 'alice@lightning.example' }))).toEqual({
+      expect(await codeOf(await call('POST', '', { input: 'alice@printer.local' }))).toEqual({
         status: 400,
         code: 'DestinationUnsupported',
       });

@@ -195,7 +195,9 @@ The lookups reach no other service. `walletLookups` of `src/config/environments/
 
 **LNURL lookups** (scan to pay, [docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md)). `POST /v1/wallet/lnurl/lookups`
 writes what the user scanned to `lnurl_lookup` (migration `1799190000000-LnurlLookup`); the sync service resolves it at
-the listed host (`src/config/lnurl-hosts.ts`, without a login, `src/sync/lnurl/`) and writes the result; `GET
+the listed DFX API host or, for an LNURL-pay or a Lightning address, at a third-party LNURL server through its public
+fetch (owner decision D2; `src/config/lnurl-hosts.ts`, `src/sync/lnurl/public-fetch.ts`, without a login) and writes
+the result; `GET
 /v1/wallet/lnurl/lookups/:id` answers from the row. Guard order: 403 `WalletFamilyDisabled` while `spark` is off, 403
 `LookupDisabled` while `lnurl` is off, then the session (401), the body (400), and for the POST the budget of the account
 (429 `LnurlLookupRateLimited`, 20 per minute in each instance).
@@ -205,7 +207,8 @@ the listed host (`src/config/lnurl-hosts.ts`, without a login, `src/sync/lnurl/`
   optional `amountSats` (the amount the user chose for a pay request without a fixed amount, whole sats) and
   `seenAmountSats` (the amount the user saw before, for a renewal). 400 `DestinationUnrecognized` for text in no LNURL
   form or a broken LNURL, 400 `DestinationUnsupported` for LNURL-withdraw, -auth, -channel and, with `reason`
-  `hostNotAllowed` and its own `userMessage`, for a host that is not listed, 429 `LnurlLookupTooMany` while the account has 5 pending lookups. 201 with the lookup, `status` `pending`.
+  `hostNotAllowed` and its own `userMessage`, for a host that is not reachable (neither listed nor a public name over
+  https on the default port), 429 `LnurlLookupTooMany` while the account has 5 pending lookups. 201 with the lookup, `status` `pending`.
 - `POST …/:id/renew` (no body): a new lookup of the same target and chosen amount with the amount the user saw (the old
   invoice's, else the old `seenAmountSats`), for a send whose quote or invoice ran out; a pending lookup is answered as
   it is. Counted against the same budget; 404 and 429 as above.
@@ -781,14 +784,15 @@ What the input can be:
   without the prefix `lightning:`: `kind` `sparkAddress`, never with an amount.
 - **A Bitcoin address** on the network of `blockchain` (P2PKH, P2SH, P2WPKH, P2WSH, or P2TR): `kind`
   `bitcoinAddress`.
-- **An LNURL-pay or a Lightning address of a listed host**, only while the lookup `lnurl` of `walletLookups` is on
+- **An LNURL-pay or a Lightning address of a reachable host**, only while the lookup `lnurl` of `walletLookups` is on
   (section "Lookups"): an LNURL (`lnurl1...`, with or without
   `lightning:`), an `lnurlp://` URI, a link with an LNURL in its `lightning` parameter (the DFX payment page
   `https://app.dfx.swiss/pl?lightning=LNURL1...`), a DFX API payment-link URL (`/v1/lnurlp/<id>`, `/v1/plp`,
   `/v1/paymentLink/payment`): `kind` `lnurlPay`; `name@domain`: `kind` `lightningAddress` with `address`. `normalized`
   is the URL of the pay request; the sync service resolves it (src/sync/lnurl/lnurl-resolver.ts). The host must be on
-  the fixed list of the environment (`src/config/lnurl-hosts.ts`, [docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md),
-  section 4); every other host answers `DestinationUnsupported` with `reason` `hostNotAllowed` and the sentence of that
+  the fixed list of the environment or, owner decision D2, a third-party LNURL server: a public name over https on the
+  default port without user info (`src/config/lnurl-hosts.ts`, [docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md),
+  section 4; OpenCryptoPay only on the fixed list); every other host answers `DestinationUnsupported` with `reason` `hostNotAllowed` and the sentence of that
   reason as `userMessage` ("This payment request leads to a server the wallet does not pay. …",
   `WALLET_ERROR_REASONS`), and LNURL-withdraw, -auth and -channel answer `DestinationUnsupported` as well. While the
   lookup is off every LNURL and Lightning address answers `DestinationUnsupported` as below.
@@ -796,7 +800,7 @@ What the input can be:
   letter case, values percent-decoded, unknown parameters ignored. When it carries a `lightning` invoice that a send
   can still pay (a mainnet BOLT11 invoice that has not expired) and the spark family is on, the answer is that invoice
   (Lightning first); the address is then not looked at. Next, when its `lightning` value is an LNURL-pay or a
-  Lightning address that the item above would answer (the spark family and the lookup `lnurl` on, a listed host, no
+  Lightning address that the item above would answer (the spark family and the lookup `lnurl` on, a reachable host, no
   LNURL-withdraw, -auth or -channel), the answer is that `lnurlPay` or `lightningAddress`, with the URI's `amount` as
   below (Lightning first as well); a `lightning` value that the item above would refuse is not answered as a refusal,
   since the URI names an address to pay instead. Otherwise the answer is the address, with `amount` converted to sats digit by digit (no floating point): up to

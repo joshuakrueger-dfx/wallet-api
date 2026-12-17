@@ -167,8 +167,9 @@ describe('POST /v1/wallet/destination', () => {
         retryable: false,
         reason: 'hostNotAllowed',
       };
-      expect(await (await loc.post({ input: link })).json()).toEqual(hostNotAllowed);
-      expect(await (await loc.post({ input: 'shop@merchant.example' })).json()).toEqual(hostNotAllowed);
+      // A public host is a third-party LNURL server on every environment (owner decision D2); a local name is not.
+      expect((await loc.post({ input: link })).status).toBe(200);
+      expect(await (await loc.post({ input: 'shop@merchant.local' })).json()).toEqual(hostNotAllowed);
       expect(await (await on.post({ input: encodeLnurl(local) })).json()).toEqual(hostNotAllowed);
       // While the lookup is off, every LNURL is refused for that, without the reason.
       const offAgain = await (await off.post({ input: encodeLnurl(link) })).json();
@@ -219,7 +220,7 @@ describe('POST /v1/wallet/destination', () => {
     try {
       for (const [input, code] of [
         ['hello', 'DestinationUnrecognized'],
-        ['alice@lightning.example', 'DestinationUnsupported'],
+        ['alice@printer.local', 'DestinationUnsupported'],
         [p2wpkh(1, TESTNET_PARAMS), 'DestinationOtherNetwork'],
         [BOLT11_SPEC.coffee, 'DestinationExpired'],
       ]) {

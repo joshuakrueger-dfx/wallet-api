@@ -23,25 +23,34 @@ fails.
 ([docs/spark-scan-to-pay.md](../docs/spark-scan-to-pay.md)), run against their own tests with
 `--tests test/lnurl,test/sync/lnurl,test/destination,test/spark`:
 
-- `lnurl-hosts.ts` (H01 to H09): the fixed host per environment, https and the default port only, no user info, the
-  local pairs only on `loc`, mapped with path and query, origins without a path;
+- `lnurl-hosts.ts` (H01 to H17): the fixed host per environment, https and the default port only, no user info, the
+  local pairs only on `loc`, mapped with path and query, origins without a path; for third-party LNURL servers (owner
+  decision D2, H10 to H17) a public name only (no IP literal, no single label, no number as the top label, no
+  local suffix), https, the default port, no user info, and a listed host kept as DFX;
+- `public-fetch.ts` (P01 to P10): every address of the name public, the private ranges (10/8, IPv4-mapped IPv6), no
+  redirect read as an answer, the size limits of an answer and of a refusal, the time limit, no shared connection,
+  and the checked lookup of the connection;
 - `lnurl-client.ts` (N01 to N10): the mapped origin, no redirect, no credentials, 200 only, 4xx kept apart from 5xx,
   the size limit, nothing sent to a host that is not listed; the `message` of a refusal's JSON body read, only within
-  its own size limit and only as text (N08 to N10);
+  its own size limit and only as text (N08 to N10); a third-party server only through the public fetch, a private
+  address as `hostNotAllowed` (N11, N12);
 - `lnurl-target.ts` (T01 to T08): LNURL-withdraw, -auth and -channel, `lnurlp://` as https, the bech32 checksum and
   padding, the Lightning-address path, only DFX payment-link URLs as plain URLs, the id of a callback;
 - `lnurl-resolver.ts` (R01 to R24): the choice of the Lightning method, the fixed amount, the quote's and the invoice's
   expiry, the amount the user saw, the range of a chosen amount, the invoice's amount, description hash, network and
   payment hash, the callback's origin and quote, LNURL errors, metadata, the meaning of a 404; the DFX API's `404`
   `No BTC transfer amount found` of the pay request as `noLightning`, exactly that message, only with 404 and only for
-  the pay request (R29 to R31, owner decision D3);
+  the pay request (R29 to R31, owner decision D3); OpenCryptoPay and that `404` only from a listed DFX API host, and
+  the module that names it (R32 to R34, owner decision D2);
 - `bolt11.ts` (B01 to B03) and `destination.ts` (D01 to D10): the hash fields, and the host list, the spark and lookup
   switches and the answer for LNURL-withdraw in the destination check; for the LNURL-pay or Lightning address in the
   `lightning` parameter of a BIP-21 URI next to an address (D05 to D10): the spark and lookup switches, a host that is
   not listed, LNURL-withdraw or a broken LNURL (each pays the address instead), the URI's amount, and Lightning first.
-  D01 to D10 also run alone with `--tests test/destination`;
-- `lnurl-lookup.service.ts` (Q01 to Q05): a BIP-21 URI is looked up by its `lightning` value, as the destination check
-  answers it, and refused where that check refuses it (no `lightning` value, a `req-` parameter).
+  A third-party host refused as before, also beside an address (D11, D12, owner decision D2). D01 to D12 also run
+  alone with `--tests test/destination`;
+- `lnurl-lookup.service.ts` (Q01 to Q06): a BIP-21 URI is looked up by its `lightning` value, as the destination check
+  answers it, and refused where that check refuses it (no `lightning` value, a `req-` parameter); a third-party host
+  refused as before (Q06).
 
 `tools/mutations-k.json` lists the variants of the LNURL lookup table and its sync (K01 to K30): the switch
 `walletLookups.lnurl`, the guard order of the lookup routes and their budget, the host check, the codes, the pending cap

@@ -27,8 +27,9 @@ L1-L6).
 
 **Sync service** (the only process that reaches the DFX API, architecture rule):
 
-1. The URL of the scanned text is on the fixed host list of the environment (section 4), `https`, no user info, no
-   redirect followed; anything else is refused before a request leaves.
+1. The URL of the scanned text is on the fixed host list of the environment (section 4), or, for an LNURL-pay or a
+   Lightning address, a third-party LNURL server (owner decision D2, section 4): `https`, default port, no user info,
+   no redirect followed; anything else is refused before a request leaves.
 2. Pay request: `tag` is `payRequest` (a `withdrawRequest`, LNURL-auth or channel request is refused as
    `DestinationUnsupported`), `callback` on the same host, `metadata` a JSON array with one `text/plain` entry,
    `minSendable <= maxSendable`, both whole msat.
@@ -102,10 +103,24 @@ outside `loc`:
 | `dev`       | `dev.api.dfx.swiss`                                                                                                                                                                                          |
 | `loc`       | none, plus `LNURL_LOCAL_ORIGINS`: `<origin in the link>=<origin to connect to>` pairs (the local DFX API writes `http://localhost:<port>` into its links and is reached as `http://api:3000` in the harness) |
 
-`LNURL_LOCAL_ORIGINS` set on any other environment stops the start. A Lightning address or LNURL of another host is
-refused as `DestinationUnsupported` (reason `hostNotAllowed`) before a row is written. Opening the list to third-party
-LNURL servers is a later decision (it needs the SSRF checks of `SafeFetchService` in the sync service and gives up the
-device step of section 3).
+`LNURL_LOCAL_ORIGINS` set on any other environment stops the start.
+
+**Third-party LNURL servers (owner decision D2 of 17.12.).** A Lightning address or an LNURL-pay of any other host is
+resolved as well (`LnurlHostList.reachable`), like other Lightning wallets do, when its URL is `https` on the default
+port without user info and its host is a public name: two labels at least, no number as the top label, no IP literal,
+not `localhost` and not under `.localhost`, `.local`, `.internal`, `.intranet`, `.lan`, `.home`, `.corp` or
+`.home.arpa`. Anything else is refused as `DestinationUnsupported` (reason `hostNotAllowed`) before a row is written.
+The sync service reaches such a server only through `src/sync/lnurl/public-fetch.ts`: node's `https` with the system's
+certificate check, a DNS lookup that refuses the connection when any address of the name is private, loopback,
+link-local, shared, documentation, multicast or reserved (IPv4 and IPv6, IPv4-mapped included) and then connects to
+exactly the addresses it checked (no rebinding between check and connect), no connection reuse, no redirect, the time
+limit of the LNURL client for the whole request and its size limits (64 KiB, a refusal 4 KiB); a private address ends
+the lookup as `hostNotAllowed`. The fixed list stays for OpenCryptoPay: only a pay request of a listed DFX API host is
+read as OpenCryptoPay (quote, fiat amount, Lightning method, the `404` of D3); the same answer of any other server is a
+plain LNURL-pay. The callback must stay on the origin of the pay request for every server (LUD-06 allows any callback
+URL; the conservative choice keeps it on the scanned host, so the device can ask the same host). LNURL-withdraw,
+-auth and -channel stay refused. The device checks the invoice of a third-party server itself as in section 3
+(`@dfx.swiss/wallet`, "Scan to pay").
 
 ## 5. Plan PRs 9-14 and the branches
 
@@ -129,7 +144,8 @@ address, plain LNURL-pay.
 - **D1** (decided 17.12., yes; section 3): the device sends the one `GET` of the callback to the DFX host of its own
   list itself and signs only exactly the invoice it gets; on by default for OpenCryptoPay, the second exception to
   rule 8 of REVIEW.md.
-- **D2**: Lightning addresses and LNURLs of other hosts. Conservative choice: refused (`hostNotAllowed`).
+- **D2** (decided 17.12., yes; section 4): Lightning addresses and LNURL-pay of third-party hosts are resolved under
+  the SSRF rules of section 4 and checked by the device as in section 3; the fixed list stays for OpenCryptoPay.
 - **D3** (decided 17.12., yes): an OpenCryptoPay link without an available Lightning entry is `noLightning`, no
   fallback to another method (on-chain from the wallet is stage 3 and out of scope here); the DFX API's `404`
   `No BTC transfer amount found` of the pay request is read as the same (section 2, point 3), pinned by a test of the

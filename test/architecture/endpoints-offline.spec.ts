@@ -891,7 +891,7 @@ function cases(context: Context): Case[] {
       method: 'POST',
       path: '/v1/wallet/destination',
       session: true,
-      json: { input: 'alice@lightning.example' },
+      json: { input: 'alice@printer.local' },
     },
     // The same route with the `destinationCheck` feature switched off (stg and prd): refused before the session.
     {
@@ -902,7 +902,7 @@ function cases(context: Context): Case[] {
       method: 'POST',
       path: '/v1/wallet/destination',
       session: true,
-      json: { input: 'alice@lightning.example' },
+      json: { input: 'alice@printer.local' },
       featureOff: 'destinationCheck',
     },
     {

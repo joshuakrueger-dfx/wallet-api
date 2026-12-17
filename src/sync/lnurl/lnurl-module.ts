@@ -45,8 +45,11 @@ export function lnurlLookupEnabled(environment: WalletEnvironment): boolean {
   return readWalletFamilies(environment).spark && readWalletLookups(environment).lnurl;
 }
 
-/** Resolves one pending lookup with the resolver of docs/spark-scan-to-pay.md, at the listed host only. */
-export function resolveLookup(getJson: LnurlGetJson, row: LnurlLookupRow, now: number) {
+/**
+ * Resolves one pending lookup with the resolver of docs/spark-scan-to-pay.md: OpenCryptoPay only at a listed DFX API
+ * host, a third-party LNURL server (owner decision D2) as a plain LNURL-pay.
+ */
+export function resolveLookup(getJson: LnurlGetJson, row: LnurlLookupRow, now: number, hosts: LnurlHostList) {
   return resolveLnurl(getJson, {
     target: {
       kind: row.kind,
@@ -56,6 +59,7 @@ export function resolveLookup(getJson: LnurlGetJson, row: LnurlLookupRow, now: n
     ...(row.amountSats === null ? {} : { amountSats: row.amountSats }),
     ...(row.seenAmountSats === null ? {} : { seenAmountSats: row.seenAmountSats }),
     now,
+    dfxHost: hosts.listed(new URL(row.target)) !== undefined,
   });
 }
 
@@ -91,7 +95,9 @@ export function lnurlModule(deps: LnurlModuleDependencies = {}): SyncModuleFacto
           run: async () => {
             await store.expire(LNURL_SYNC_LIMITS.timeoutMs);
             const rows = await store.pending(LNURL_SYNC_LIMITS.batch);
-            await Promise.all(rows.map(async (row) => store.resolve(row.id, await resolveLookup(getJson, row, now()))));
+            await Promise.all(
+              rows.map(async (row) => store.resolve(row.id, await resolveLookup(getJson, row, now(), hosts))),
+            );
           },
         },
         {

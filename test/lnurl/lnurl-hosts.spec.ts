@@ -1,5 +1,5 @@
 import { WALLET_ENVIRONMENTS } from '../../src/config/environment';
-import { LNURL_HOSTS, LnurlHostList, parseLocalOrigins } from '../../src/config/lnurl-hosts';
+import { LNURL_HOSTS, LnurlHostList, parseLocalOrigins, publicLnurlHost } from '../../src/config/lnurl-hosts';
 
 function connect(list: LnurlHostList, url: string): string | undefined {
   return list.listed(new URL(url))?.connect.toString();
@@ -41,6 +41,74 @@ describe('the LNURL host list', () => {
     );
     expect(connect(LnurlHostList.forEnvironment('stg', ''), 'https://api.dfx.swiss/x')).toBeUndefined();
     expect(connect(LnurlHostList.forEnvironment('loc', undefined), 'https://api.dfx.swiss/x')).toBeUndefined();
+  });
+
+  // Owner decision D2: third-party LNURL servers are reached as well, by public name over https on the default port.
+  it('reaches a listed host as DFX and a public third-party host as not DFX, nothing else', () => {
+    const prd = LnurlHostList.forEnvironment('prd', undefined);
+    const url = (text: string) => new URL(text);
+    expect(prd.reachable(url('https://api.dfx.swiss/v1/lnurlp/pl_1'))).toEqual({
+      link: url('https://api.dfx.swiss/v1/lnurlp/pl_1'),
+      connect: url('https://api.dfx.swiss/v1/lnurlp/pl_1'),
+      dfx: true,
+    });
+    for (const third of [
+      'https://pay.example.com/.well-known/lnurlp/alice',
+      'https://dev.api.dfx.swiss/v1/lnurlp/pl_1',
+      'https://xn--bcher-kva.example/x',
+      'https://a.b.c.example.org:443/x',
+    ]) {
+      expect(prd.reachable(url(third))).toEqual({ link: url(third), connect: url(third), dfx: false });
+    }
+    for (const refused of [
+      'http://pay.example.com/x',
+      'https://pay.example.com:8443/x',
+      'https://u@pay.example.com/x',
+      'https://u:p@pay.example.com/x',
+      'https://1.1.1.1/x',
+      'https://[2606:4700::1111]/x',
+      'https://localhost/x',
+      'https://wallet/x',
+      'https://printer.local/x',
+      'https://api.svc.internal/x',
+      'https://a.localhost/x',
+      'https://router.home.arpa/x',
+      'https://nas.lan/x',
+    ]) {
+      expect([refused, prd.reachable(url(refused))]).toEqual([refused, undefined]);
+    }
+    const loc = LnurlHostList.forEnvironment('loc', 'http://localhost:3000=http://api:3000');
+    expect(loc.reachable(url('http://localhost:3000/v1/lnurlp/pl_1'))).toMatchObject({ dfx: true });
+  });
+
+  it('takes a public name only: two labels at least, no number as the top label, no local name', () => {
+    for (const name of ['pay.example.com', 'PAY.Example.COM', 'example.com.', 'a-b.example', 'xn--bcher-kva.ch']) {
+      expect([name, publicLnurlHost(name)]).toEqual([name, true]);
+    }
+    for (const name of [
+      'example',
+      'localhost',
+      'LOCALHOST.',
+      'a.localhost',
+      'printer.local',
+      'svc.internal',
+      'x.intranet',
+      'nas.lan',
+      'pc.home',
+      'mail.corp',
+      'router.home.arpa',
+      '10.0.0.1',
+      '1.2.3.4',
+      '[::1]',
+      '-a.example',
+      'a-.example',
+      'a..example',
+      'a_b.example',
+      `${'a'.repeat(64)}.example`,
+      '',
+    ]) {
+      expect([name, publicLnurlHost(name)]).toEqual([name, false]);
+    }
   });
 
   it('maps a local origin to the origin to connect to, only on loc', () => {

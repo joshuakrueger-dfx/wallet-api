@@ -68,10 +68,10 @@ export class LnurlLookupService {
   ) {}
 
   /**
-   * Stores a lookup of an LNURL-pay or a Lightning address of a listed host. The codes of the destination check answer
-   * what cannot be looked up: 400 `DestinationUnrecognized` for text in no LNURL form or a broken LNURL, 400
-   * `DestinationUnsupported` for LNURL-withdraw, -auth, -channel, and with the reason `hostNotAllowed` for a host that is
-   * not listed. 429 `LnurlLookupTooMany` while the account has its maximum of pending lookups. A BIP-21 URI is looked up
+   * Stores a lookup of an LNURL-pay or a Lightning address of a reachable host (a listed DFX API host or a public
+   * third-party LNURL server, owner decision D2). The codes of the destination check answer what cannot be looked up:
+   * 400 `DestinationUnrecognized` for text in no LNURL form or a broken LNURL, 400 `DestinationUnsupported` for
+   * LNURL-withdraw, -auth, -channel, and with the reason `hostNotAllowed` for a host that is not reachable. 429 `LnurlLookupTooMany` while the account has its maximum of pending lookups. A BIP-21 URI is looked up
    * by its `lightning` value (`lookupText`).
    */
   async create(accountId: string, request: LnurlLookupRequest) {
@@ -86,7 +86,7 @@ export class LnurlLookupService {
     if ('refused' in read) {
       throw WalletErrors.destinationUnsupported();
     }
-    if (!this.hosts.listed(read.target.url)) {
+    if (!this.hosts.reachable(read.target.url)) {
       throw WalletErrors.destinationHostNotAllowed();
     }
     const row = await this.store.create(

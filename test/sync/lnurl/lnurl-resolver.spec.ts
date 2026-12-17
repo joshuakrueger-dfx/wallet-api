@@ -43,7 +43,7 @@ function failing(error: Error): () => never {
 
 async function resolve(payRequest: Answer, callback?: Answer, request: Partial<LnurlResolveRequest> = {}) {
   const net = network(payRequest, callback);
-  const result = await resolveLnurl(net.getJson, { target: TARGET, now: NOW, ...request });
+  const result = await resolveLnurl(net.getJson, { target: TARGET, now: NOW, dfxHost: true, ...request });
   return { result, urls: net.urls };
 }
 
@@ -443,6 +443,24 @@ describe('the requests', () => {
     expect(await code(failing(new LnurlRequestError('status', 409, DFX_NO_LIGHTNING_MESSAGE)))).toBe('nothingToPay');
     expect(await code(failing(new LnurlRequestError('status', 400, DFX_NO_LIGHTNING_MESSAGE)))).toBe('refused');
     expect(await code(ocpPayRequest(), failing(noLightning))).toBe('refused');
+  });
+
+  // Owner decision D2: a third-party LNURL server is a plain LNURL-pay. The DFX API's 404 of D3 means nothing there.
+  it('reads no OpenCryptoPay of a server that is not on the list: no quote, no fiat amount, no method chosen', async () => {
+    const { result, urls } = await resolve(ocpPayRequest(), undefined, { dfxHost: false });
+    expect(result.status).toBe('invoice');
+    const offer = (result as { offer: Record<string, unknown> }).offer;
+    expect(offer.kind).toBe('lnurlPay');
+    expect([offer.quote, offer.fiat]).toEqual([undefined, undefined]);
+    expect(urls[1]).not.toContain('quote=');
+    const noLightning = await resolve(ocpPayRequest({ transferAmounts: [] }), undefined, { dfxHost: false });
+    expect(noLightning.result.status).toBe('invoice');
+  });
+
+  it('reads the 404 of D3 only from a DFX API host of the list', async () => {
+    const noLightning = new LnurlRequestError('status', 404, DFX_NO_LIGHTNING_MESSAGE);
+    expect(await code(failing(noLightning), undefined, { dfxHost: false })).toBe('nothingToPay');
+    expect(await code(failing(noLightning), undefined, {})).toBe('noLightning');
   });
 
   it('lets an error that is no request error through', async () => {

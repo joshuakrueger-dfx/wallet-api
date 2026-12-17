@@ -21,6 +21,33 @@ export const LNURL_LOCAL_ORIGINS_VARIABLE = 'LNURL_LOCAL_ORIGINS';
 /** A URL of a listed host: `link` as the link names it, `connect` where the request goes (equal but on `loc`). */
 export type ListedLnurl = { link: URL; connect: URL };
 
+/**
+ * A URL the wallet resolves: one of a listed DFX API host (`dfx`, OpenCryptoPay is recognised only there), or of a
+ * third-party LNURL server (owner decision D2), which the sync service reaches through its public fetch only.
+ */
+export type ReachableLnurl = ListedLnurl & { dfx: boolean };
+
+/** Name suffixes of networks that are no public internet; a host under one is never a third-party LNURL server. */
+const LOCAL_SUFFIXES = ['.localhost', '.local', '.internal', '.intranet', '.lan', '.home', '.corp', '.home.arpa'];
+const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
+
+/**
+ * True for a host name that may name a third-party LNURL server (owner decision D2): a DNS name of at least two
+ * labels with a top-level label that is no number, and not under a local suffix (so never `localhost`). IP literals are
+ * refused: a payment request names its server by name, and every address a name resolves to is checked again by the
+ * sync service before it connects (`src/sync/lnurl/public-fetch.ts`).
+ */
+export function publicLnurlHost(hostname: string): boolean {
+  const name = hostname.toLowerCase().replace(/\.$/, '');
+  const labels = name.split('.');
+  return (
+    labels.length >= 2 &&
+    labels.every((label) => HOST_LABEL.test(label)) &&
+    !/^\d+$/.test(labels[labels.length - 1]) &&
+    !LOCAL_SUFFIXES.some((suffix) => name.endsWith(suffix))
+  );
+}
+
 const LOCAL_RULE = `${LNURL_LOCAL_ORIGINS_VARIABLE} must be pairs <origin>=<origin> of http or https origins, separated by commas`;
 
 function parseOrigin(raw: string): URL {
@@ -92,5 +119,27 @@ export class LnurlHostList {
       return undefined;
     }
     return { link: url, connect: url };
+  }
+
+  /**
+   * A URL the wallet resolves (owner decision D2): a listed one (`dfx`), else one of a third-party LNURL server over
+   * https on the default port without user info whose host is a public name (`publicLnurlHost`). Undefined for every
+   * other URL; the endpoints refuse it with the reason `hostNotAllowed` before a row is written.
+   */
+  reachable(url: URL): ReachableLnurl | undefined {
+    const listed = this.listed(url);
+    if (listed) {
+      return { ...listed, dfx: true };
+    }
+    if (
+      url.username ||
+      url.password ||
+      url.protocol !== 'https:' ||
+      url.port !== '' ||
+      !publicLnurlHost(url.hostname)
+    ) {
+      return undefined;
+    }
+    return { link: url, connect: url, dfx: false };
   }
 }

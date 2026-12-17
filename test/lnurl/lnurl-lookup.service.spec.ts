@@ -77,6 +77,15 @@ describe('the LNURL lookup service', () => {
       amountSats: null,
       seenAmountSats: null,
     });
+    // Owner decision D2: a Lightning address of a third-party server is looked up as well.
+    await service.create(ACCOUNT, { input: 'alice@lightning.example' });
+    expect(creates[2].lookup).toEqual({
+      kind: 'lightningAddress',
+      target: 'https://lightning.example/.well-known/lnurlp/alice',
+      address: 'alice@lightning.example',
+      amountSats: null,
+      seenAmountSats: null,
+    });
   });
 
   it('refuses what cannot be looked up with the codes of the destination check, before anything is written', async () => {
@@ -87,15 +96,15 @@ describe('the LNURL lookup service', () => {
       [`lnurl1${'dp68gurn8ghj7'.repeat(8)}`, 'DestinationUnrecognized'],
       ['lnurlw://api.dfx.swiss/w?k1=00', 'DestinationUnsupported'],
       [encodeLnurl('https://api.dfx.swiss/w?tag=withdrawRequest'), 'DestinationUnsupported'],
-      ['alice@lightning.example', 'DestinationUnsupported'],
-      [encodeLnurl('https://dev.api.dfx.swiss/v1/lnurlp/pl_1'), 'DestinationUnsupported'],
+      ['alice@printer.local', 'DestinationUnsupported'],
+      [encodeLnurl('https://127.0.0.1/v1/lnurlp/pl_1'), 'DestinationUnsupported'],
     ]) {
       expect(await refusal(service.create(ACCOUNT, { input }))).toEqual({ status: 400, code });
     }
     expect(creates).toEqual([]);
   });
 
-  it('refuses a host that is not listed with the reason hostNotAllowed and its sentence, the other targets without', async () => {
+  it('refuses a host that is not reachable with the reason hostNotAllowed and its sentence, the other targets without', async () => {
     const { store, creates } = fakeStore();
     const service = new LnurlLookupService(store, PRD);
     const answer = (input: string) =>
@@ -103,7 +112,7 @@ describe('the LNURL lookup service', () => {
         () => undefined,
         (error: HttpException) => error.getResponse(),
       );
-    for (const input of ['alice@lightning.example', encodeLnurl('https://dev.api.dfx.swiss/v1/lnurlp/pl_1')]) {
+    for (const input of ['alice@printer.local', encodeLnurl('https://127.0.0.1/v1/lnurlp/pl_1')]) {
       expect(await answer(input)).toEqual({
         statusCode: 400,
         code: 'DestinationUnsupported',
@@ -153,7 +162,7 @@ describe('the LNURL lookup service', () => {
       [`bitcoin:${address}?lightning=%E0%A4%A`, 'DestinationUnrecognized'],
       [`bitcoin:${address}?lightning=hello`, 'DestinationUnrecognized'],
       [`bitcoin:${address}?lightning=${encodeLnurl(LINK)}&req-pop=1`, 'DestinationUnsupported'],
-      [`bitcoin:${address}?lightning=alice@lightning.example`, 'DestinationUnsupported'],
+      [`bitcoin:${address}?lightning=alice@printer.local`, 'DestinationUnsupported'],
       [`bitcoin:${address}?lightning=lnurlw://api.dfx.swiss/w?k1=00`, 'DestinationUnsupported'],
     ]) {
       expect(await refusal(service.create(ACCOUNT, { input }))).toEqual({ status: 400, code });

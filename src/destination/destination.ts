@@ -15,7 +15,8 @@ import { isBip21, parseBip21 } from './bip21';
 export type DestinationAnswer = {
   /**
    * `lnurlPay` (an LNURL-pay, also a DFX payment link) and `lightningAddress` need a lookup through the sync service
-   * before they can be paid; only while the lookup `lnurl` is on and their host is listed (docs/spark-scan-to-pay.md).
+   * before they can be paid; only while the lookup `lnurl` is on and their host is reachable: a listed DFX API host or
+   * a public third-party LNURL server (owner decision D2, `LnurlHostList.reachable`, docs/spark-scan-to-pay.md).
    */
   kind: 'bolt11' | 'sparkAddress' | 'bitcoinAddress' | 'lnurlPay' | 'lightningAddress';
   /** The wallet family that pays it. */
@@ -48,7 +49,7 @@ export type DestinationContext = {
   families: { bitcoin: boolean; spark: boolean };
   /**
    * The LNURL lookup: off (absent or `enabled` false) every LNURL and Lightning address is refused as before stage 2;
-   * on, an LNURL-pay or Lightning address of a listed host is answered for a lookup.
+   * on, an LNURL-pay or Lightning address of a reachable host is answered for a lookup.
    */
   lnurl?: { enabled: boolean; hosts: LnurlHostList };
   /** The Bitcoin network the wallet pays on. */
@@ -120,7 +121,8 @@ function bitcoinAnswer(text: string, amountSats: number | null, context: Destina
 /**
  * An LNURL target while the lookup is on: LNURL-withdraw, -auth and -channel are refused as unsupported (owner
  * decision), a broken LNURL as unrecognised, a target while spark is off as unsupported, and a target of a host that is
- * not listed as unsupported with the reason `hostNotAllowed`. Undefined for text in no LNURL form.
+ * not reachable (neither listed nor a public name over https on the default port) as unsupported with the reason
+ * `hostNotAllowed`. Undefined for text in no LNURL form.
  */
 function lnurlAnswer(
   text: string,
@@ -137,7 +139,7 @@ function lnurlAnswer(
   if (!context.families.spark) {
     throw WalletErrors.destinationUnsupported();
   }
-  if (!lnurl.hosts.listed(read.target.url)) {
+  if (!lnurl.hosts.reachable(read.target.url)) {
     throw WalletErrors.destinationHostNotAllowed();
   }
   return {
@@ -150,7 +152,7 @@ function lnurlAnswer(
 
 /**
  * The `lightning` value of a BIP-21 URI next to an address, when it is an LNURL-pay or a Lightning address that can be
- * looked up (spark on, the lookup on, a listed host): the answer for that lookup (Lightning first). Undefined for every
+ * looked up (spark on, the lookup on, a reachable host): the answer for that lookup (Lightning first). Undefined for every
  * other value and for one that would be refused: the URI's address is paid instead.
  */
 function lookupBesideAddress(value: string, context: DestinationContext): DestinationAnswer | undefined {
@@ -158,7 +160,7 @@ function lookupBesideAddress(value: string, context: DestinationContext): Destin
     return undefined;
   }
   const read = readLnurlTarget(value);
-  if (!read || 'refused' in read || !context.lnurl.hosts.listed(read.target.url)) {
+  if (!read || 'refused' in read || !context.lnurl.hosts.reachable(read.target.url)) {
     return undefined;
   }
   return lnurlAnswer(value, context.lnurl, context);
