@@ -689,11 +689,26 @@ above in three points, on purpose:
 - **LNURL and Lightning addresses:** refused as send destinations (wallet-api accepts a Spark address or a BOLT11
   invoice only), and the SDK's LNURL client refuses every call. A resolver with the SSRF checks in the sync service is
   open; until then a Lightning address can be paid only with a BOLT11 invoice obtained for it first.
-- **Prices:** the SDK's fiat service refuses every call. A send amount in fiat is converted by the endpoint
+- **Prices:** the SDK's fiat service refuses every call, and no call of the sync service reaches it. In server mode SDK
+  `0.28.3` calls the fiat service only from `listFiatRates` and `listFiatCurrencies` and from its cross-chain flows
+  (bridging, cross-chain sends and receives; the SDK rejects a server-mode build with `crossChainConfig` set, and
+  wallet-api accepts only Spark addresses and BOLT11 invoices). The sync service calls none of them
+  (`test/sync/spark/spark-chain-service.spec.ts` fails when code under `src/` names `listFiatRates` or
+  `listFiatCurrencies`). Measured on the hosted regtest with a fiat service that counts its calls: 0 calls during
+  `getInfo`, `updateUserSettings`, `syncWallet`, `listPayments`, `receivePayment` (a BOLT11 invoice and a Spark
+  address), `prepareSendPayment` and `buildUnsignedTransferPackage` (which ended with `insufficient funds`, the wallet
+  being unfunded; a publish was not measured); `listFiatRates` and `listFiatCurrencies` made one call each. Fiat values
+  of Spark amounts, which are satoshis, come from the endpoints out of `price_quote`: `GET /v1/wallet/prices` belongs
+  to no wallet family and answers the price of 1 BTC in `chf`, `eur` and `usd`. A send amount in fiat is converted by the endpoint
   (`POST /v1/wallet/spark/send`, `amountFiat`) with the price of `price_quote`, once, and stored with the price used;
   the SDK only ever gets sats (README.md, "Spark sends").
 
 These open items, and the measurement above, block switching Spark on; they do not block merging S2 while Spark is off.
+
+**The transfer measurement is still open and blocks switching Spark on:** a Spark transfer and its claim with delayed
+`prepareTransfer`, `signFrost` and `prepareClaim` (section 4). It needs a regtest wallet that a person funds; the steps
+are in section 8. With SDK `0.28.3` the probe runs up to that point: unfunded, `run` waits for the funding (297 s
+measured) and ends with `insufficient funds`.
 
 **After S2: request ids and renewals.** A send takes a request id of the device, so a request that is sent again
 answers the same send, and a prepared send the device has not signed can be renewed when its package ran out
@@ -708,10 +723,18 @@ to `requested`, so a renewal never leads to a second publish (README.md, "Spark 
 - `spark-spike/transfer-probe.mjs`: needs two regtest wallets `A` and `B`, with `A` funded from the Lightspark regtest
   faucet (a person has to use it). It claims the funding, sends 1000 sats from `A` to `B` through
   `buildUnsignedTransferPackage` / device signature / `publishSignedTransferPackage`, and lets `B` claim, all with
-  delayed signer calls.
+  delayed signer calls. This measurement is still open (section 7). The steps:
 
-Both run with `npm i @breeztech/breez-sdk-spark@0.27.2 bip39` and Node 22 or later; they use regtest only and need no
-API key.
+  1. `npm i @breeztech/breez-sdk-spark@0.28.3 bip39` next to the script (the sync service's pin).
+  2. `node transfer-probe.mjs address A` prints the regtest Spark address of `A`; `node transfer-probe.mjs address B`
+     creates `B`. Each wallet's mnemonic is written next to the script on first use (play money).
+  3. A person funds the printed address of `A` at the Lightspark regtest faucet with at least 1000 sats (the probe
+     sends 1000; 10000 leaves a margin).
+  4. `DELAY_MS=2000 node transfer-probe.mjs run` in the same directory, so it finds the two mnemonics. It waits up to
+     about five minutes for the funding and prints the timings and every signer call.
+
+The latency probe ran with `npm i @breeztech/breez-sdk-spark@0.27.2 bip39` (the numbers of section 4); the transfer
+probe runs with `@0.28.3`. Both need Node 22 or later, use regtest only and need no API key.
 
 `spark-spike/lnurl-probe.mjs` (section 7) runs with `npm i @breeztech/breez-sdk-spark@0.28.3 bip39`:
 `[LNURL_DOMAIN=<domain> | NO_DOMAIN=1] node lnurl-probe.mjs` connects a fresh regtest wallet in server mode, syncs twice
