@@ -69,4 +69,12 @@ export class DestinationDto {
 
   @ApiPropertyOptional({ description: 'For a Lightning address: the address in lower case.' })
   address?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'For the Bitcoin address of a BIP-21 URI whose lightning value is not paid: { from: "lightning", reason }, the ' +
+      'reason being expired, otherNetwork, hostNotAllowed, unsupported or unrecognized. The client shows the payment ' +
+      'as on-chain, not Lightning, with its on-chain fee, and the user confirms that; it is never paid silently.',
+  })
+  fallback?: { from: 'lightning'; reason: string };
 }

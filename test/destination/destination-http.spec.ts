@@ -259,7 +259,7 @@ describe('POST /v1/wallet/destination', () => {
         expect(response.status).toBe(400);
         expect(await response.json()).toMatchObject({ code: 'DestinationUnsupported' });
       }
-      // A unified QR code falls back to its address while spark is off.
+      // A unified QR code falls back to its address while spark is off, and says so (never silently).
       const unified = await post({ input: `bitcoin:${ADDRESS}?amount=0.001&lightning=${bolt11Invoice()}` });
       expect(await unified.json()).toEqual({
         kind: 'bitcoinAddress',
@@ -268,6 +268,7 @@ describe('POST /v1/wallet/destination', () => {
         blockchain: 'Bitcoin',
         amountSats: 100_000,
         amountSource: 'uri',
+        fallback: { from: 'lightning', reason: 'unsupported' },
       });
     } finally {
       await app.close();

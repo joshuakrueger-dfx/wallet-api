@@ -812,7 +812,12 @@ What the input can be:
   Lightning address that the item above would answer (the spark family and the lookup `lnurl` on, a reachable host, no
   LNURL-withdraw, -auth or -channel), the answer is that `lnurlPay` or `lightningAddress`, with the URI's `amount` as
   below (Lightning first as well); a `lightning` value that the item above would refuse is not answered as a refusal,
-  since the URI names an address to pay instead. Otherwise the answer is the address, with `amount` converted to sats digit by digit (no floating point): up to
+  since the URI names an address to pay instead. That address is never paid silently (owner decision of 2026-12-17):
+  the answer carries `fallback: { from: "lightning", reason }`, the reason being `expired` or `otherNetwork` (an
+  invoice), `hostNotAllowed` (an LNURL-pay or Lightning address of a host that is not listed), `unsupported` (the spark
+  family or the lookup is off, LNURL-withdraw, -auth or -channel, a Spark address) or `unrecognized`; the client shows
+  the payment as on-chain, not Lightning, with its on-chain fee, and the user confirms that. A URI without a
+  `lightning` value has no `fallback`. Otherwise the answer is the address, with `amount` converted to sats digit by digit (no floating point): up to
   eight decimal places, further ones only zeros, at most 21 million BTC; an `amount` of zero counts as none. A URI
   without an address (`bitcoin:?lightning=...`) answers what its `lightning` value is by the rules of this list.
 
