@@ -79,11 +79,16 @@ The `plp` form (`/v1/plp?r=<route>&…`) carries no `<id>`: there the device com
 merchant with the same route label is the remaining case; DFX route labels are unique per environment, so this needs a
 dishonest DFX API, not only a dishonest sync service).
 
-CORS allows the request (section 1). It is a second exception to rule 8 of [REVIEW.md](../REVIEW.md) (clients address
-only wallet-api), which only the owner can grant: **open decision D1**. Until it is granted the device does checks 1-4
-of section 2 only, and the residual trust of E3 stays (documented here, not shown to the user, who cannot act on it);
-wallet-api already hands over host, link id, quote id and callback so that the device step can be
-added without a change here.
+CORS allows the request (section 1). It is the second exception to rule 8 of [REVIEW.md](../REVIEW.md) (clients
+address only wallet-api), granted by the owner with **decision D1 of 17.12.** In `@dfx.swiss/wallet` it is the option
+`lnurlDirectCheck: { get }` of `SparkDeviceSession` with the app's `fetch`; the hosts are the package's own fixed list
+per environment (`SPARK_LNURL_DIRECT_HOSTS`, the same hosts as section 4; `loc` takes only the local hosts of the
+harness). It is on by default for an OpenCryptoPay link: without `get` such a payment is refused before anything is
+created, and a request that gets no answer (offline, CORS, a 4xx) refuses it after the user's yes; nothing is signed
+in either case. A dishonest sync service's own invoice with the genuine amount and metadata is caught here (red on the
+heads before D1; tests "the direct check (D1)" of `spark-dishonest-server-lnurl.test.ts`). wallet-api needs no change
+for it: it hands over host, link id, quote id and callback as before, and the device does not use them for its
+request.
 
 ## 4. Host list
 
@@ -121,9 +126,9 @@ address, plain LNURL-pay.
 
 ## 6. Open decisions
 
-- **D1** (section 3): may the device send the one `GET` of the callback to the listed DFX host itself? Recommended:
-  yes; it is the only way to meet the stage 2 security goal for LNURL. Conservative choice until then: not built; the
-  residual trust of E3 applies.
+- **D1** (decided 17.12., yes; section 3): the device sends the one `GET` of the callback to the DFX host of its own
+  list itself and signs only exactly the invoice it gets; on by default for OpenCryptoPay, the second exception to
+  rule 8 of REVIEW.md.
 - **D2**: Lightning addresses and LNURLs of other hosts. Conservative choice: refused (`hostNotAllowed`).
 - **D3** (decided 17.12., yes): an OpenCryptoPay link without an available Lightning entry is `noLightning`, no
   fallback to another method (on-chain from the wallet is stage 3 and out of scope here); the DFX API's `404`
