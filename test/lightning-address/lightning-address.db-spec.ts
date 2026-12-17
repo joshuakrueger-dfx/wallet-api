@@ -138,6 +138,29 @@ describe('lightning_address on the database', () => {
     ).toBe('denied');
   });
 
+  it('finds the active address of a username with its account, for the public routes', async () => {
+    await store.claim(A, 'alice', IDENTITY);
+    expect(await store.activeByUsername('alice')).toMatchObject({ username: 'alice', accountId: A });
+    expect(await store.activeByUsername('bob')).toBeUndefined();
+    await store.release(A);
+    expect(await store.activeByUsername('alice')).toBeUndefined();
+  });
+
+  it("tells whether the account's device session is live", async () => {
+    expect(await store.sessionLive(A, 60)).toBe(false);
+    await owner.query(
+      `INSERT INTO "spark_session" ("wallet_account_id", "identity_public_key", "last_seen_at") VALUES ($1, $2, now())`,
+      [A, IDENTITY],
+    );
+    expect(await store.sessionLive(A, 60)).toBe(true);
+    expect(await store.sessionLive(B, 60)).toBe(false);
+    await owner.query(`UPDATE "spark_session" SET "last_seen_at" = now() - interval '61 seconds'`);
+    expect(await store.sessionLive(A, 60)).toBe(false);
+    await owner.query(`UPDATE "spark_session" SET "last_seen_at" = now(), "ended_at" = now()`);
+    expect(await store.sessionLive(A, 60)).toBe(false);
+    await owner.query(`DELETE FROM "spark_session"`);
+  });
+
   it('migrates down and up again', async () => {
     const runner = owner.createQueryRunner();
     const exists = async () =>

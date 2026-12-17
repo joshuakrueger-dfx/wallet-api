@@ -94,6 +94,9 @@ Optional variables:
   (finish) is exactly this value runs against `localhost`, every other ceremony against `PASSKEY_RP_ID`. Passkeys made
   on localhost are separate passkeys with their own wallets; they never reach a passkey of the environment's app host.
   The origin is also allowed by CORS. Any value on `prd` or `loc`, and any other value, turns passkeys off (503).
+- `WALLET_LIGHTNING_ADDRESS_DOMAIN`: the domain of the own Lightning addresses (`name@<domain>`, section "Lightning
+  address"); a connection setting, not a switch. Without it no address and no public LNURL answer is given. For a local
+  run and the Full-Stack harness, the harness's own host name.
 - `WALLET_DFX_CREDENTIAL_PUBLIC_KEY`: the public X25519 key (32 bytes, base64url) of the sync service that the DFX
   history credentials are sealed to (section "DFX history"); its private key is `SYNC_DFX_CREDENTIAL_KEY` of the sync
   service. Without it `PUT /v1/wallet/dfx-link` answers 503 `DfxLinkNotConfigured`; a malformed value stops boot.
@@ -2406,8 +2409,13 @@ the device session is live); a payment the SDK still lists as `pending` does not
 
 The account's own Lightning address, step L1 of [docs/lightning-address.md](docs/lightning-address.md) (a
 reconstruction of the lost plan L1 to L6): the username the account claimed, bound to the identity of its stored Spark
-address. Only storage and these routes exist: no public LNURL route, no invoice, and no address with a domain, which
-are open product questions (that document, section 6). The routes answer from the database only.
+address, and its public LNURL-pay answers (L2). The domain is the deployment's `WALLET_LIGHTNING_ADDRESS_DOMAIN`
+(none in code); without it `GET` answers `address` null and the public routes answer 404. The deployment maps
+`https://<domain>/.well-known/lnurlp/<username>` to `/v1/wallet/lnurlp/<username>`. The invoice callback checks the
+amount (whole sats, 1 to 1,000,000 sats; 400 otherwise) and answers the LNURL error `receiver offline` while the
+account's device session is not live; it makes no invoice yet (L3 is blocked by the SDK's receive, that document,
+section 7). Every open default is in `LIGHTNING_ADDRESS_DEFAULTS` (section 6 of that document). The routes answer from
+the database only.
 
 **Guard order:** the spark family (403 `WalletFamilyDisabled`), then the feature `lightningAddress` (403
 `WalletFeatureDisabled`; `src/config/environments/<env>.ts`), both before the session check; then the session (401),
@@ -2418,6 +2426,8 @@ then validation (400).
 | `GET /v1/wallet/lightning-address`          | `{ lightningAddress: { username, claimedAt } \| null }`, the active one      |
 | `PUT /v1/wallet/lightning-address`          | claims `{ username }` for the identity of the account's stored Spark address |
 | `POST /v1/wallet/lightning-address/release` | releases the active address (204); the username stays the account's          |
+| `GET /v1/wallet/lnurlp/:username`           | public, no session: the LNURL pay request of an active address (L2)          |
+| `GET /v1/wallet/lnurlp/:username/invoice`   | public, no session: the invoice callback (`amount` in msat); no invoice yet  |
 
 Rules in force until the owner decides (docs/lightning-address.md, section 6): a username is `^[a-z0-9]{3,32}$` and
 not one of the reserved names (`RESERVED_USERNAMES`), else 400 `LightningAddressInvalid`; an account without a stored

@@ -73,7 +73,11 @@ counts the wallet, and another family read. They run with
 `--config jest.sync.config.js --tests test/portfolio/portfolio-spark` and `SYNC_TEST_DATABASE_URL`.
 
 `tools/mutations-a.json` lists the variants of the own Lightning address, step L1 of
-[docs/lightning-address.md](../docs/lightning-address.md) (A01 to A21): a username rule that takes upper case, two
+[docs/lightning-address.md](../docs/lightning-address.md) (A01 to A21), and of its public LNURL-pay answers, step L2
+(A22 to A34: no domain answered or not in lower case, a released address answered to payers, metadata without its
+identifier, a callback over http, a fraction of a sat or an amount above the maximum taken, the session not checked, an
+ended or long unseen session taken as live, the username rule not applied before the lookup, the public routes without
+the feature check or cached). A01 to A21: a username rule that takes upper case, two
 characters, any text containing a match, a reserved name or a number; a claim without a stored Spark address or for
 another identity, a second active address, a race answered as taken; a released username taken by another account, a
 claim again that keeps the old identity, a released address read as active, a release that deletes the username,

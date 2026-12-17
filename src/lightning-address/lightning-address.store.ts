@@ -44,6 +44,26 @@ export class LightningAddressStore {
     return row ? toRow(row) : undefined;
   }
 
+  /** The active address of `username` with its account, for the public LNURL routes; undefined when none is active. */
+  async activeByUsername(username: string): Promise<(LightningAddressRow & { accountId: string }) | undefined> {
+    const [row] = await this.db.query(
+      `SELECT "username", "identity_public_key", "claimed_at", "wallet_account_id" FROM "lightning_address"
+       WHERE "username" = $1 AND "released_at" IS NULL`,
+      [username],
+    );
+    return row ? { ...toRow(row), accountId: row.wallet_account_id } : undefined;
+  }
+
+  /** Whether the account's device session is live: open and seen within `liveSeconds` (the rule of `GET state`). */
+  async sessionLive(accountId: string, liveSeconds: number): Promise<boolean> {
+    const rows = await this.db.query(
+      `SELECT 1 FROM "spark_session" WHERE "wallet_account_id" = $1 AND "ended_at" IS NULL
+         AND "last_seen_at" >= now() - make_interval(secs => $2)`,
+      [accountId, liveSeconds],
+    );
+    return rows.length > 0;
+  }
+
   /**
    * Claims `username` for the account: a new username, or one the account itself released before. Undefined when the
    * username belongs to another account or is the account's active one; throws the unique violation of

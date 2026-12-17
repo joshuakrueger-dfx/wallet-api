@@ -6,10 +6,11 @@ import { SparkFamilyGuard } from '../spark/spark-family.guard';
 import { LightningAddressController } from './lightning-address.controller';
 import { LightningAddressService } from './lightning-address.service';
 import { LightningAddressStore } from './lightning-address.store';
+import { LnurlPayController } from './lnurl-pay.controller';
 
 @Module({
   imports: [AuthModule, WalletConfigModule],
-  controllers: [LightningAddressController],
+  controllers: [LightningAddressController, LnurlPayController],
   providers: [SparkFamilyGuard, WalletFeatureGuard, LightningAddressService, LightningAddressStore],
 })
 export class LightningAddressModule {}

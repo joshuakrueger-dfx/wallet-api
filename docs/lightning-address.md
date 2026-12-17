@@ -43,7 +43,8 @@ The device holds the keys; the sync service runs the SDK with a proxy signer tha
 
 - **Online-only mode:** the sync service answers the invoice callback by asking the device's signer for the preimage
   shares (the existing receive job). No new trust: the preimage is made on the device, as for any receive. It works only
-  while the device's session is live; otherwise the callback answers an LNURL error ("receiver offline").
+  while the device's session is live; otherwise the callback answers an LNURL error ("receiver offline"). The SDK's receive cannot make the invoice this needs
+  (section 7).
 - **Offline mode:** the sync service holds a Spark wallet key of its own (an "invoice wallet", as the SDK's LNURL server
   does) and creates invoices for the receiver's identity public key. Payments arrive while the device is off and are
   claimed by the device at its next session (the existing claim job). This adds a trust boundary (section 4).
@@ -78,24 +79,48 @@ writing; online-only first.
 
 ## 5. Plan L1 to L6 (reconstruction)
 
-| Step | Repo                      | What                                                                                                                                                                                                                                                 | State on this stack                                       |
-| ---- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| L1   | wallet-api                | Storage and own routes: table `lightning_address`, `GET`, `PUT` (claim) and `POST …/release` of `/v1/wallet/lightning-address`, bound to the account's stored Spark identity, behind the feature `lightningAddress`                                  | **built** (branch `feat/spark-lightning-address-storage`) |
-| L2   | wallet-api                | Public LNURL-pay routes of the DFX domain: `GET /.well-known/lnurlp/:username` and the invoice callback. The endpoints answer from the database only: the callback writes an invoice request and waits for the sync service, as the LNURL lookups do | open: needs the domain and the offline decision           |
-| L3   | wallet-api sync           | The invoice job: online-only through the device's signer, or offline through an invoice wallet key of the sync service (section 3)                                                                                                                   | open: needs the offline decision                          |
-| L4   | wallet-api sync, packages | Payments to the address: claimed at the next session, listed with the address (`lnurl_receive_metadata.lightning_address`), in the merged history                                                                                                    | open                                                      |
-| L5   | packages, app             | Settings row and receive: claim, show, copy and share, release; the existing screens only                                                                                                                                                            | open                                                      |
-| L6   | services                  | Full-Stack test with the local Spark operators and SSP: claim, pay from a second wallet while the device is off (offline mode) or on (online-only), claim, history; switch-on criteria                                                               | open                                                      |
+| Step | Repo                      | What                                                                                                                                                                                                                                                                                                                                               | State on this stack                                                                             |
+| ---- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| L1   | wallet-api                | Storage and own routes: table `lightning_address`, `GET`, `PUT` (claim) and `POST …/release` of `/v1/wallet/lightning-address`, bound to the account's stored Spark identity, behind the feature `lightningAddress`                                                                                                                                | **built** (branch `feat/spark-lightning-address-storage`)                                       |
+| L2   | wallet-api                | Public LNURL-pay routes on the domain of the deployment (`WALLET_LIGHTNING_ADDRESS_DOMAIN`, L-a; the deployment maps `/.well-known/lnurlp/:username` to `/v1/wallet/lnurlp/:username`): the pay request from the database, and the invoice callback, which checks the amount and answers `receiver offline` while the device's session is not live | **built** (branch `feat/spark-lightning-address-lnurl`); the callback makes no invoice until L3 |
+| L3   | wallet-api sync           | The invoice of an address payment, made with the device's preimage while its session is live (online-only)                                                                                                                                                                                                                                         | **blocked**, section 7                                                                          |
+| L4   | wallet-api sync, packages | Payments to the address: claimed at the next session, listed with the address (`lnurl_receive_metadata.lightning_address`), in the merged history                                                                                                                                                                                                  | open                                                                                            |
+| L5   | packages, app             | Settings row and receive: claim, show, copy and share, release; the existing screens only                                                                                                                                                                                                                                                          | open                                                                                            |
+| L6   | services                  | Full-Stack test with the local Spark operators and SSP: claim, pay from a second wallet while the device is off (offline mode) or on (online-only), claim, history; switch-on criteria                                                                                                                                                             | open                                                                                            |
 
 ## 6. Product questions for the owner (with the default in force until decided)
 
-| Question                                                          | Default on this stack                                                                                                                                                                                         |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Domain of the address (`name@dfx.swiss`, `name@pay.dfx.swiss`, …) | none: the routes answer the username only, no address                                                                                                                                                         |
-| Username rules (characters, length, case, reserved names)         | `^[a-z0-9]{3,32}$`, lower case only, a short reserved list (`admin`, `dfx`, `support`, `info`, `help`, `security`, `root`, `wallet`, `pay`, `api`); stricter than any likely rule, so it can only be loosened |
-| Uniqueness                                                        | one active address per account; a username belongs to one account forever                                                                                                                                     |
-| Change and release                                                | no direct change: release, then claim a new one; a released username stays reserved for its account (only that account can claim it again), so payers who kept the old address never reach a stranger         |
-| Offline behaviour                                                 | offline mode off (section 4); online-only once L2 and L3 exist                                                                                                                                                |
-| Self-hosted versus the Breez-hosted LNURL server                  | self-hosted in the sync service (the architecture rule: only the sync service talks to LNURL and Spark servers)                                                                                               |
-| Amount limits, payer comments (LUD-12), Nostr zaps, LUD-21 verify | not offered until decided                                                                                                                                                                                     |
-| Who may claim                                                     | an account with a stored Spark address only; no address is assigned automatically                                                                                                                             |
+Every default is one value of `LIGHTNING_ADDRESS_DEFAULTS` (`src/lightning-address/lightning-address-defaults.ts`), so
+the owner's answer is a change there.
+
+| Key | Question                                                          | Default on this stack                                                                                                                                            |
+| --- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L-a | Domain of the address (`name@dfx.swiss`, `name@pay.dfx.swiss`, …) | none in code: the deployment's `WALLET_LIGHTNING_ADDRESS_DOMAIN`; without it no address and no LNURL answer                                                      |
+| L-b | Username rules (characters, length, case, reserved names)         | `^[a-z0-9]{3,32}$`, a short reserved list (`admin`, `api`, `dfx`, `help`, `info`, `pay`, `root`, `security`, `support`, `wallet`); stricter than any likely rule |
+| L-c | Uniqueness                                                        | one active address per account; a username belongs to one account for ever                                                                                       |
+| L-d | Change and release                                                | no direct change: release, then claim a new one; a released username stays reserved for its account                                                              |
+| L-e | Offline behaviour                                                 | online-only (`receiver offline` while the device's session is not live); offline mode off (section 4)                                                            |
+| L-f | Amount limits                                                     | 1 sat to 1,000,000 sats, whole sats only                                                                                                                         |
+| L-g | Payer comments (LUD-12), Nostr zaps, LUD-21 verify                | not offered                                                                                                                                                      |
+| L-h | Description the payer sees                                        | `Pay to <address>`                                                                                                                                               |
+
+Not a default but a rule: self-hosted in wallet-api and its sync service (only the sync service talks to LNURL and Spark
+servers); an account with a stored Spark address only may claim; no address is assigned automatically.
+
+## 7. L3 is blocked by the SDK's receive
+
+A Lightning address must answer with an invoice whose description hash is the SHA-256 of the metadata it announced
+(LUD-06; payers verify it). The Breez SDK's receive (`receivePayment` with `bolt11Invoice`) takes a `description` and
+always makes a memo invoice: `crates/breez-sdk/core/src/sdk/payments/receive.rs` passes
+`InvoiceDescription::Memo(description)` to `create_lightning_invoice`, in `0.28.3` and every release up to `0.32.0`;
+the JavaScript type `ReceivePaymentMethod` has no description hash. Only the SDK's lower crate (`spark-wallet`,
+`InvoiceDescription::DescriptionHash`) can make such an invoice, which the SDK's own LNURL server uses. So the sync
+service cannot make an address invoice with the device's preimage through the SDK it runs. Ways out, each a decision:
+
+1. a small Rust component in the sync container that calls `spark-wallet` with the device's signer through the
+   existing proxy signer (online-only, no new trust; the most work);
+2. a change of the SDK upstream (a description hash on `bolt11Invoice`), then the sync service as planned;
+3. the SDK's own LNURL server for the domain, which makes the preimage itself (offline mode, the trust of section 4).
+
+Until one is chosen, the callback answers `Payments to this Lightning address are not available yet` while the
+device's session is live, and `receiver offline` while it is not.

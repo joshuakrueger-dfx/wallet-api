@@ -599,6 +599,21 @@ function cases(context: Context): Case[] {
       path: '/v1/wallet/lightning-address/release',
       session: true,
     },
+    // Public LNURL-pay routes of the own Lightning addresses: without a domain of the deployment, 404 Unknown.
+    {
+      route: 'GET /v1/wallet/lnurlp/:username',
+      label: 'LNURL pay request of a Lightning address',
+      status: 404,
+      method: 'GET',
+      path: '/v1/wallet/lnurlp/alice',
+    },
+    {
+      route: 'GET /v1/wallet/lnurlp/:username/invoice',
+      label: 'LNURL invoice callback of a Lightning address',
+      status: 404,
+      method: 'GET',
+      path: '/v1/wallet/lnurlp/alice/invoice?amount=1000',
+    },
     {
       route: 'GET /v1/wallet/spark/state',
       label: 'Spark state',
