@@ -22,6 +22,11 @@ export type LnurlResolveRequest = {
 /** The tags of LNURLs that are no pay request; behind a plain LNURL they are the wallet's "not supported" state. */
 const NOT_PAY_TAGS = new Set(['withdrawRequest', 'login', 'channelRequest']);
 const MSAT_PER_SAT = 1000;
+/**
+ * The `message` of the DFX API's 404 for a pay request whose quote names no Lightning transfer amount
+ * (`createPayRequest` of payment-link.service.ts). Read exactly, as no other answer means "no Lightning".
+ */
+export const DFX_NO_LIGHTNING_MESSAGE = 'No BTC transfer amount found';
 /** A BTC amount of a transfer amount: a decimal string with at most 8 decimals (docs/payment-links.md, 7.2). */
 const BTC_AMOUNT = /^(\d{1,8})(?:\.(\d{1,8}))?$/;
 
@@ -275,6 +280,11 @@ function requestFailure(error: unknown, step: 'payRequest' | 'callback'): never 
     fail('hostNotAllowed');
   }
   if (error.reason === 'status') {
+    // A DFX pay request whose quote has no Lightning transfer amount answers exactly this 404 (owner decision D3):
+    // the link offers no Lightning payment, the wallet's "not supported" state.
+    if (step === 'payRequest' && error.status === 404 && error.answerMessage === DFX_NO_LIGHTNING_MESSAGE) {
+      fail('noLightning');
+    }
     // A DFX pay request answers 404 without a pending payment and 409 for a completed one (payment-link.service.ts).
     fail(step === 'payRequest' && (error.status === 404 || error.status === 409) ? 'nothingToPay' : 'refused');
   }

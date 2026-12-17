@@ -35,6 +35,10 @@ L1-L6).
 3. OpenCryptoPay (a pay request with `quote` and `transferAmounts`): the `Lightning` entry with asset `BTC` and
    `available: true` is chosen; without one the answer is `noLightning`, nothing else is requested. Its amount in sats
    must equal `minSendable / 1000`, and `minSendable` must equal `maxSendable`; the fiat amount is `requestedAmount`.
+   The DFX API does not answer such a link with a pay request today: when its quote names no Lightning transfer amount,
+   `GET /v1/lnurlp/<id>` answers `404` with exactly the message `No BTC transfer amount found`
+   (`payment-link.service.ts`, `createPayRequest`). Exactly that answer is read as `noLightning` as well (owner decision
+   D3); every other `404` of the pay request stays `nothingToPay`, and a `404` of the callback stays `refused`.
 4. Callback with `quote` and `amount`; the answer's `pr` must be a BOLT11 of this service's Spark network with exactly
    `amount` msat, `description_hash = sha256(metadata)`, not expired, and expiring no later than one hour after the
    quote's `expiration` (a margin of the quote clock, `docs/payment-links.md` §8.3).
@@ -121,7 +125,11 @@ address, plain LNURL-pay.
   yes; it is the only way to meet the stage 2 security goal for LNURL. Conservative choice until then: not built; the
   residual trust of E3 applies.
 - **D2**: Lightning addresses and LNURLs of other hosts. Conservative choice: refused (`hostNotAllowed`).
-- **D3**: an OpenCryptoPay link whose Lightning entry is `available: false`. Conservative choice: `noLightning`, no
-  fallback to another method (on-chain from the wallet is stage 3 and out of scope here).
+- **D3** (decided 17.12., yes): an OpenCryptoPay link without an available Lightning entry is `noLightning`, no
+  fallback to another method (on-chain from the wallet is stage 3 and out of scope here); the DFX API's `404`
+  `No BTC transfer amount found` of the pay request is read as the same (section 2, point 3), pinned by a test of the
+  resolver. Follow-up for DFX (DFXswiss/backend): the pay request should answer such a link with its
+  `transferAmounts` without a Lightning entry (or with `available: false`) instead of a `404`, so that no message text
+  has to be read; once it does, the `404` rule can go.
 - **D4**: payer data (refund address, wallet id) is never sent: it would let the callback hand out another invoice
   than the one the device compares (section 3) and it reveals wallet data to the merchant.

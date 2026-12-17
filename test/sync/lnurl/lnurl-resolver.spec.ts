@@ -1,7 +1,7 @@
 import { LNURL_FAILURES } from '../../../src/lnurl/lnurl-offer';
 import { LnurlTarget } from '../../../src/lnurl/lnurl-target';
 import { LnurlRequestError } from '../../../src/sync/lnurl/lnurl-client';
-import { LnurlResolveRequest, resolveLnurl } from '../../../src/sync/lnurl/lnurl-resolver';
+import { DFX_NO_LIGHTNING_MESSAGE, LnurlResolveRequest, resolveLnurl } from '../../../src/sync/lnurl/lnurl-resolver';
 import {
   CALLBACK,
   LINK,
@@ -427,6 +427,22 @@ describe('the requests', () => {
     expect(await code(ocpPayRequest(), failing(new LnurlRequestError('status', 409)))).toBe('refused');
     expect(await code(ocpPayRequest(), failing(new LnurlRequestError('hostNotAllowed')))).toBe('hostNotAllowed');
     expect(await code(ocpPayRequest(), failing(new LnurlRequestError('unreachable')))).toBe('unreachable');
+  });
+
+  // Owner decision D3: the DFX API answers a pay request whose quote names no Lightning transfer amount with exactly
+  // this 404 (payment-link.service.ts, createPayRequest): the link offers no Lightning, "not supported".
+  it("reads exactly the DFX API's 404 'No BTC transfer amount found' of the pay request as noLightning", async () => {
+    expect(DFX_NO_LIGHTNING_MESSAGE).toBe('No BTC transfer amount found');
+    const noLightning = new LnurlRequestError('status', 404, 'No BTC transfer amount found');
+    const { result } = await resolve(failing(noLightning));
+    expect(result).toEqual({ status: 'failed', code: 'noLightning' });
+    // Any other message, another status or the callback keeps its own code.
+    for (const message of ['No BTC transfer amount found.', 'no btc transfer amount found', 'Payment not found', '']) {
+      expect(await code(failing(new LnurlRequestError('status', 404, message)))).toBe('nothingToPay');
+    }
+    expect(await code(failing(new LnurlRequestError('status', 409, DFX_NO_LIGHTNING_MESSAGE)))).toBe('nothingToPay');
+    expect(await code(failing(new LnurlRequestError('status', 400, DFX_NO_LIGHTNING_MESSAGE)))).toBe('refused');
+    expect(await code(ocpPayRequest(), failing(noLightning))).toBe('refused');
   });
 
   it('lets an error that is no request error through', async () => {

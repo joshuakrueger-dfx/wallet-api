@@ -1,7 +1,12 @@
 import { createServer } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { LnurlHostList } from '../../../src/config/lnurl-hosts';
-import { LNURL_MAX_BYTES, LnurlClient, LnurlRequestError } from '../../../src/sync/lnurl/lnurl-client';
+import {
+  LNURL_MAX_BYTES,
+  LNURL_REFUSAL_MAX_BYTES,
+  LnurlClient,
+  LnurlRequestError,
+} from '../../../src/sync/lnurl/lnurl-client';
 
 type Call = { url: string; init: RequestInit };
 
@@ -85,6 +90,40 @@ describe('the LNURL client of the sync service', () => {
     expect(await reason(thrown.client.getJson(url))).toEqual({ reason: 'unreachable' });
     const notJson = client(() => new Response('<html>', { status: 200 }));
     expect(await reason(notJson.client.getJson(url))).toEqual({ reason: 'unreachable' });
+  });
+
+  it('keeps the message of the JSON body of a 4xx answer, and only a text message of a body within its limit', async () => {
+    const url = new URL('https://api.dfx.swiss/v1/lnurlp/pl_1');
+    const refusal = async (answer: () => Response) => {
+      try {
+        await client(answer).client.getJson(url);
+      } catch (error) {
+        return error as LnurlRequestError;
+      }
+      throw new Error('no error');
+    };
+    const dfx = { statusCode: 404, message: 'No BTC transfer amount found', error: 'Not Found' };
+    const kept = await refusal(() => json(dfx, 404));
+    expect([kept.reason, kept.status, kept.answerMessage]).toEqual(['status', 404, 'No BTC transfer amount found']);
+    expect((await refusal(() => json({ message: 'Too many' }, 429))).answerMessage).toBe('Too many');
+    for (const answer of [
+      () => json({ message: ['a', 'b'] }, 400),
+      () => json({ statusCode: 404 }, 404),
+      () => json('No BTC transfer amount found', 404),
+      () => json(null, 404),
+      () => new Response('<html>No BTC transfer amount found</html>', { status: 404 }),
+      () => new Response(null, { status: 404 }),
+      () => json({ message: 'No BTC transfer amount found', pad: 'x'.repeat(LNURL_REFUSAL_MAX_BYTES) }, 404),
+    ]) {
+      const error = await refusal(answer);
+      expect([error.reason, error.status, error.answerMessage]).toEqual(['status', expect.any(Number), undefined]);
+    }
+    // 4 KiB: a refusal is small, and a body that is not is no refusal to read.
+    expect(LNURL_REFUSAL_MAX_BYTES).toBe(4096);
+    expect((await refusal(() => json({ message: 'big', pad: 'x'.repeat(5000) }, 404))).answerMessage).toBeUndefined();
+    const fits = { message: 'm', pad: 'x'.repeat(LNURL_REFUSAL_MAX_BYTES - 24) };
+    expect(JSON.stringify(fits).length).toBe(LNURL_REFUSAL_MAX_BYTES);
+    expect((await refusal(() => json(fits, 404))).answerMessage).toBe('m');
   });
 
   it('reads at most its size limit', async () => {

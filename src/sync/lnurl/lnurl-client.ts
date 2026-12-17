@@ -6,13 +6,31 @@ export const LNURL_MAX_BYTES = 64 * 1024;
 /** A DFX pay request waits up to 10 s for a pending payment (`GET /v1/lnurlp/<id>`), so a little more. */
 export const LNURL_TIMEOUT_MS = 15_000;
 
-/** Why a request gave no JSON answer: not listed, refused by the server (4xx, kept), or not answered properly. */
+/** Largest body of a refusal (4xx) the client reads for its `message`; a NestJS error answer is under 200 bytes. */
+export const LNURL_REFUSAL_MAX_BYTES = 4 * 1024;
+
+/**
+ * Why a request gave no JSON answer: not listed, refused by the server (4xx, kept with the `message` of its JSON body,
+ * when it names one), or not answered properly.
+ */
 export class LnurlRequestError extends Error {
   constructor(
     readonly reason: 'hostNotAllowed' | 'status' | 'unreachable',
     readonly status?: number,
+    readonly answerMessage?: string,
   ) {
     super(status === undefined ? `LNURL request failed: ${reason}` : `LNURL request failed: ${reason} ${status}`);
+  }
+}
+
+/** The `message` of a refusal's JSON body (`{ statusCode, message, error }` of the DFX API); undefined otherwise. */
+async function refusalMessage(response: Response, host: string): Promise<string | undefined> {
+  try {
+    const body: unknown = JSON.parse(await readLimited(response, LNURL_REFUSAL_MAX_BYTES, host));
+    const message = typeof body === 'object' && body !== null ? (body as { message?: unknown }).message : undefined;
+    return typeof message === 'string' ? message : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -44,11 +62,12 @@ export class LnurlClient {
     } catch {
       throw new LnurlRequestError('unreachable');
     }
+    if (response.status >= 400 && response.status < 500) {
+      throw new LnurlRequestError('status', response.status, await refusalMessage(response, url.hostname));
+    }
     if (response.status !== 200) {
       await discard(response.body);
-      throw response.status >= 400 && response.status < 500
-        ? new LnurlRequestError('status', response.status)
-        : new LnurlRequestError('unreachable', response.status);
+      throw new LnurlRequestError('unreachable', response.status);
     }
     try {
       return JSON.parse(await readLimited(response, LNURL_MAX_BYTES, url.hostname)) as unknown;
