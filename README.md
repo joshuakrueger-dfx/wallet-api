@@ -794,7 +794,11 @@ What the input can be:
 - **A BIP-21 URI**, `bitcoin:<address>?amount=<BTC>&lightning=<invoice>`; the scheme and the parameter names in any
   letter case, values percent-decoded, unknown parameters ignored. When it carries a `lightning` invoice that a send
   can still pay (a mainnet BOLT11 invoice that has not expired) and the spark family is on, the answer is that invoice
-  (Lightning first); the address is then not looked at. Otherwise the answer is the address, with `amount` converted to sats digit by digit (no floating point): up to
+  (Lightning first); the address is then not looked at. Next, when its `lightning` value is an LNURL-pay or a
+  Lightning address that the item above would answer (the spark family and the lookup `lnurl` on, a listed host, no
+  LNURL-withdraw, -auth or -channel), the answer is that `lnurlPay` or `lightningAddress`, with the URI's `amount` as
+  below (Lightning first as well); a `lightning` value that the item above would refuse is not answered as a refusal,
+  since the URI names an address to pay instead. Otherwise the answer is the address, with `amount` converted to sats digit by digit (no floating point): up to
   eight decimal places, further ones only zeros, at most 21 million BTC; an `amount` of zero counts as none. A URI
   without an address (`bitcoin:?lightning=...`) answers what its `lightning` value is by the rules of this list.
 

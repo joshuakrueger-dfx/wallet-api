@@ -430,6 +430,63 @@ describe('LNURL targets while the lookup is on (docs/spark-scan-to-pay.md)', () 
     expect(refusal(link, context({ lnurl: { enabled: false, hosts } }))).toEqual(UNRECOGNIZED);
   });
 
+  describe('in the lightning parameter of a BIP-21 URI next to an address (Lightning first)', () => {
+    const onChain = (amountSats?: number) => ({
+      kind: 'bitcoinAddress',
+      family: 'bitcoin',
+      normalized: ADDRESS,
+      blockchain: 'Bitcoin',
+      ...(amountSats ? { amountSats, amountSource: 'uri' } : {}),
+    });
+
+    it('answers the lookup of an LNURL-pay or a Lightning address of a listed host, with the URI amount', () => {
+      const lnurl = encodeLnurl(link);
+      expect(classifyDestination(`bitcoin:${ADDRESS}?lightning=${lnurl}`, on())).toEqual({
+        kind: 'lnurlPay',
+        family: 'spark',
+        normalized: link,
+      });
+      expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0001&lightning=lightning%3A${lnurl}`, on())).toEqual({
+        kind: 'lnurlPay',
+        family: 'spark',
+        normalized: link,
+        amountSats: 10_000,
+        amountSource: 'uri',
+      });
+      expect(classifyDestination(`BITCOIN:${ADDRESS.toUpperCase()}?LIGHTNING=bob%40api.dfx.swiss`, on())).toEqual({
+        kind: 'lightningAddress',
+        family: 'spark',
+        normalized: 'https://api.dfx.swiss/.well-known/lnurlp/bob',
+        address: 'bob@api.dfx.swiss',
+      });
+    });
+
+    it('pays the address instead when the lightning value would be refused', () => {
+      for (const value of [
+        encodeLnurl('https://evil.example/lnurlp/x'),
+        'alice%40lightning.example',
+        'lnurlw://api.dfx.swiss/withdraw?k1=abc',
+        `lnurl1${'dp68gurn8ghj7'.repeat(8)}`,
+        'nonsense',
+      ]) {
+        expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0001&lightning=${value}`, on())).toEqual(onChain(10_000));
+      }
+    });
+
+    it('pays the address while the lookup or the spark family is off', () => {
+      const uri = `bitcoin:${ADDRESS}?lightning=${encodeLnurl(link)}`;
+      expect(classifyDestination(uri, context({ lnurl: { enabled: false, hosts } }))).toEqual(onChain());
+      expect(classifyDestination(uri, context())).toEqual(onChain());
+      expect(classifyDestination(uri, on({ families: { bitcoin: true, spark: false } }))).toEqual(onChain());
+    });
+
+    it('still prefers a payable invoice and still refuses a URI without an address as before', () => {
+      expect(classifyDestination(`bitcoin:${ADDRESS}?lightning=${INVOICE}`, on())).toMatchObject({ kind: 'bolt11' });
+      expect(refusal(`bitcoin:?lightning=${encodeLnurl('https://evil.example/lnurlp/x')}`, on())).toEqual(UNSUPPORTED);
+      expect(classifyDestination(`bitcoin:?lightning=${encodeLnurl(link)}`, on())).toMatchObject({ kind: 'lnurlPay' });
+    });
+  });
+
   it('still answers the other destinations while it is on', () => {
     expect(classifyDestination(ADDRESS, on())).toMatchObject({ kind: 'bitcoinAddress' });
     expect(classifyDestination(INVOICE, on())).toMatchObject({ kind: 'bolt11' });

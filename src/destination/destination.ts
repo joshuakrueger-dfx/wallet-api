@@ -148,6 +148,22 @@ function lnurlAnswer(
   };
 }
 
+/**
+ * The `lightning` value of a BIP-21 URI next to an address, when it is an LNURL-pay or a Lightning address that can be
+ * looked up (spark on, the lookup on, a listed host): the answer for that lookup (Lightning first). Undefined for every
+ * other value and for one that would be refused: the URI's address is paid instead.
+ */
+function lookupBesideAddress(value: string, context: DestinationContext): DestinationAnswer | undefined {
+  if (!context.families.spark || !context.lnurl?.enabled) {
+    return undefined;
+  }
+  const read = readLnurlTarget(value);
+  if (!read || 'refused' in read || !context.lnurl.hosts.listed(read.target.url)) {
+    return undefined;
+  }
+  return lnurlAnswer(value, context.lnurl, context);
+}
+
 /** Everything but a BIP-21 URI: a Spark address or invoice, an LNURL target, a Bitcoin address. */
 function plainAnswer(text: string, amountSats: number | null, context: DestinationContext): DestinationAnswer {
   const spark = readSparkInput(text);
@@ -187,8 +203,9 @@ function withUriAmount(answer: DestinationAnswer, uriAmountSats: number | null):
  * that has expired.
  *
  * A BIP-21 URI answers its `lightning` invoice when the spark family is on and a send can still pay that invoice
- * (Lightning first), otherwise its address with the URI's amount; without an address, what its `lightning` value is.
- * The URI's amount goes with the Lightning answer as `withUriAmount` says.
+ * (Lightning first), then its `lightning` LNURL-pay or Lightning address when it can be looked up
+ * (`lookupBesideAddress`), otherwise its address with the URI's amount; without an address, what its `lightning` value
+ * is. The URI's amount goes with the Lightning answer as `withUriAmount` says.
  */
 export function classifyDestination(input: string, context: DestinationContext): DestinationAnswer {
   const text = input.trim();
@@ -206,8 +223,14 @@ export function classifyDestination(input: string, context: DestinationContext):
   if (lightning && context.families.spark && isPayableInvoice(lightning, context.now)) {
     return withUriAmount(sparkAnswer(lightning, context), uri.amountSats);
   }
-  if (uri.address === '' && uri.lightning !== null) {
-    return withUriAmount(plainAnswer(uri.lightning, null, context), uri.amountSats);
+  if (uri.lightning !== null) {
+    if (uri.address === '') {
+      return withUriAmount(plainAnswer(uri.lightning, null, context), uri.amountSats);
+    }
+    const lookup = lookupBesideAddress(uri.lightning, context);
+    if (lookup) {
+      return withUriAmount(lookup, uri.amountSats);
+    }
   }
   return bitcoinAnswer(uri.address, uri.amountSats, context);
 }
