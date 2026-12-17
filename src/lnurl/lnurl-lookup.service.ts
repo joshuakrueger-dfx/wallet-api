@@ -51,16 +51,19 @@ export class LnurlLookupService {
   /**
    * Stores a lookup of an LNURL-pay or a Lightning address of a listed host. The codes of the destination check answer
    * what cannot be looked up: 400 `DestinationUnrecognized` for text in no LNURL form or a broken LNURL, 400
-   * `DestinationUnsupported` for LNURL-withdraw, -auth, -channel and a host that is not listed. 429
-   * `LnurlLookupTooMany` while the account has its maximum of pending lookups.
+   * `DestinationUnsupported` for LNURL-withdraw, -auth, -channel, and with the reason `hostNotAllowed` for a host that is
+   * not listed. 429 `LnurlLookupTooMany` while the account has its maximum of pending lookups.
    */
   async create(accountId: string, request: LnurlLookupRequest) {
     const read = readLnurlTarget(request.input);
     if (!read || ('refused' in read && read.refused === 'malformed')) {
       throw WalletErrors.destinationUnrecognized();
     }
-    if ('refused' in read || !this.hosts.listed(read.target.url)) {
+    if ('refused' in read) {
       throw WalletErrors.destinationUnsupported();
+    }
+    if (!this.hosts.listed(read.target.url)) {
+      throw WalletErrors.destinationHostNotAllowed();
     }
     const row = await this.store.create(
       accountId,

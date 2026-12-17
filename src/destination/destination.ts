@@ -119,8 +119,8 @@ function bitcoinAnswer(text: string, amountSats: number | null, context: Destina
 
 /**
  * An LNURL target while the lookup is on: LNURL-withdraw, -auth and -channel are refused as unsupported (owner
- * decision), a broken LNURL as unrecognised, a target of a host that is not listed or while spark is off as
- * unsupported. Undefined for text in no LNURL form.
+ * decision), a broken LNURL as unrecognised, a target while spark is off as unsupported, and a target of a host that is
+ * not listed as unsupported with the reason `hostNotAllowed`. Undefined for text in no LNURL form.
  */
 function lnurlAnswer(
   text: string,
@@ -134,8 +134,11 @@ function lnurlAnswer(
   if ('refused' in read) {
     throw read.refused === 'notPay' ? WalletErrors.destinationUnsupported() : WalletErrors.destinationUnrecognized();
   }
-  if (!context.families.spark || !lnurl.hosts.listed(read.target.url)) {
+  if (!context.families.spark) {
     throw WalletErrors.destinationUnsupported();
+  }
+  if (!lnurl.hosts.listed(read.target.url)) {
+    throw WalletErrors.destinationHostNotAllowed();
   }
   return {
     kind: read.target.kind,

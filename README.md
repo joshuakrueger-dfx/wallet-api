@@ -199,8 +199,8 @@ the listed host (`src/config/lnurl-hosts.ts`, without a login, `src/sync/lnurl/`
 - `POST` body: `input` (1 to 2048 characters: an LNURL, an `lnurlp://` URI, a DFX payment link, a Lightning address),
   optional `amountSats` (the amount the user chose for a pay request without a fixed amount, whole sats) and
   `seenAmountSats` (the amount the user saw before, for a renewal). 400 `DestinationUnrecognized` for text in no LNURL
-  form or a broken LNURL, 400 `DestinationUnsupported` for LNURL-withdraw, -auth, -channel and a host that is not
-  listed, 429 `LnurlLookupTooMany` while the account has 5 pending lookups. 201 with the lookup, `status` `pending`.
+  form or a broken LNURL, 400 `DestinationUnsupported` for LNURL-withdraw, -auth, -channel and, with `reason`
+  `hostNotAllowed` and its own `userMessage`, for a host that is not listed, 429 `LnurlLookupTooMany` while the account has 5 pending lookups. 201 with the lookup, `status` `pending`.
 - `POST …/:id/renew` (no body): a new lookup of the same target and chosen amount with the amount the user saw (the old
   invoice's, else the old `seenAmountSats`), for a send whose quote or invoice ran out; a pending lookup is answered as
   it is. Counted against the same budget; 404 and 429 as above.
@@ -780,7 +780,9 @@ What the input can be:
   `/v1/paymentLink/payment`): `kind` `lnurlPay`; `name@domain`: `kind` `lightningAddress` with `address`. `normalized`
   is the URL of the pay request; the sync service resolves it (src/sync/lnurl/lnurl-resolver.ts). The host must be on
   the fixed list of the environment (`src/config/lnurl-hosts.ts`, [docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md),
-  section 4); every other host answers `DestinationUnsupported`, as do LNURL-withdraw, -auth and -channel. While the
+  section 4); every other host answers `DestinationUnsupported` with `reason` `hostNotAllowed` and the sentence of that
+  reason as `userMessage` ("This payment request leads to a server the wallet does not pay. …",
+  `WALLET_ERROR_REASONS`), and LNURL-withdraw, -auth and -channel answer `DestinationUnsupported` as well. While the
   lookup is off every LNURL and Lightning address answers `DestinationUnsupported` as below.
 - **A BIP-21 URI**, `bitcoin:<address>?amount=<BTC>&lightning=<invoice>`; the scheme and the parameter names in any
   letter case, values percent-decoded, unknown parameters ignored. When it carries a `lightning` invoice that a send

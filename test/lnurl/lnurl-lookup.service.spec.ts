@@ -1,3 +1,5 @@
+import type { HttpException } from '@nestjs/common';
+import { WALLET_ERROR_CATALOG, WALLET_ERROR_REASONS } from '../../src/common/wallet-error-catalog';
 import { LnurlHostList } from '../../src/config/lnurl-hosts';
 import { LNURL_LOOKUP_LIMITS, LnurlLookupService, lookupView } from '../../src/lnurl/lnurl-lookup.service';
 import { LnurlLookupRow, LnurlLookupStore, NewLnurlLookup } from '../../src/lnurl/lnurl-lookup.store';
@@ -90,6 +92,34 @@ describe('the LNURL lookup service', () => {
     ]) {
       expect(await refusal(service.create(ACCOUNT, { input }))).toEqual({ status: 400, code });
     }
+    expect(creates).toEqual([]);
+  });
+
+  it('refuses a host that is not listed with the reason hostNotAllowed and its sentence, the other targets without', async () => {
+    const { store, creates } = fakeStore();
+    const service = new LnurlLookupService(store, PRD);
+    const answer = (input: string) =>
+      service.create(ACCOUNT, { input }).then(
+        () => undefined,
+        (error: HttpException) => error.getResponse(),
+      );
+    for (const input of ['alice@lightning.example', encodeLnurl('https://dev.api.dfx.swiss/v1/lnurlp/pl_1')]) {
+      expect(await answer(input)).toEqual({
+        statusCode: 400,
+        code: 'DestinationUnsupported',
+        message: 'DestinationUnsupported',
+        userMessage: WALLET_ERROR_REASONS.hostNotAllowed.userMessage,
+        retryable: false,
+        reason: 'hostNotAllowed',
+      });
+    }
+    expect(await answer('lnurlw://api.dfx.swiss/w?k1=00')).toEqual({
+      statusCode: 400,
+      code: 'DestinationUnsupported',
+      message: 'DestinationUnsupported',
+      userMessage: WALLET_ERROR_CATALOG.DestinationUnsupported.userMessage,
+      retryable: false,
+    });
     expect(creates).toEqual([]);
   });
 

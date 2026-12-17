@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { SessionAccountService } from '../../src/auth/session-account.service';
 import { SessionGuard } from '../../src/auth/session.guard';
 import { MAINNET_PARAMS, REGTEST_PARAMS, TESTNET_PARAMS } from '../../src/bitcoin/bitcoin-network';
-import { WALLET_ERROR_CATALOG } from '../../src/common/wallet-error-catalog';
+import { WALLET_ERROR_CATALOG, WALLET_ERROR_REASONS } from '../../src/common/wallet-error-catalog';
 import { WalletExceptionFilter } from '../../src/common/wallet-exception.filter';
 import { createLnurlHostList } from '../../src/config/config.module';
 import { LNURL_LOCAL_ORIGINS_VARIABLE, LnurlHostList } from '../../src/config/lnurl-hosts';
@@ -157,7 +157,28 @@ describe('POST /v1/wallet/destination', () => {
         family: 'spark',
         normalized: local,
       });
-      expect(await (await loc.post({ input: link })).json()).toMatchObject({ code: 'DestinationUnsupported' });
+      // A host that is not listed: the code of an unsupported destination, with the reason and its own sentence, which
+      // the app shows (docs/spark-scan-to-pay.md, section 4), not the sentence of a kind the wallet cannot pay yet.
+      const hostNotAllowed = {
+        statusCode: 400,
+        code: 'DestinationUnsupported',
+        message: 'DestinationUnsupported',
+        userMessage: WALLET_ERROR_REASONS.hostNotAllowed.userMessage,
+        retryable: false,
+        reason: 'hostNotAllowed',
+      };
+      expect(await (await loc.post({ input: link })).json()).toEqual(hostNotAllowed);
+      expect(await (await loc.post({ input: 'shop@merchant.example' })).json()).toEqual(hostNotAllowed);
+      expect(await (await on.post({ input: encodeLnurl(local) })).json()).toEqual(hostNotAllowed);
+      // While the lookup is off, every LNURL is refused for that, without the reason.
+      const offAgain = await (await off.post({ input: encodeLnurl(link) })).json();
+      expect(offAgain).toEqual({
+        statusCode: 400,
+        code: 'DestinationUnsupported',
+        message: 'DestinationUnsupported',
+        userMessage: WALLET_ERROR_CATALOG.DestinationUnsupported.userMessage,
+        retryable: false,
+      });
     } finally {
       await Promise.all([off.app.close(), on.app.close(), loc.app.close()]);
     }

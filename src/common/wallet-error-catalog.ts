@@ -258,3 +258,17 @@ export const WALLET_ERROR_CATALOG: Readonly<Record<string, WalletErrorEntry>> = 
     retryable: true,
   },
 };
+
+/**
+ * Reasons a code is answered with (`reason` of the error), each with a sentence of its own that replaces the code's:
+ * the code stays what released clients compare, and the user is told why. `hostNotAllowed`: `DestinationUnsupported`
+ * for an LNURL-pay or a Lightning address of a host that is not on the environment's list (docs/spark-scan-to-pay.md,
+ * section 4), with the sentence the app shows for a lookup refused for the same reason.
+ */
+export const WALLET_ERROR_REASONS = {
+  hostNotAllowed: {
+    userMessage:
+      'This payment request leads to a server the wallet does not pay. Nothing was paid. Please check the code with the receiver.',
+    retryable: false,
+  },
+} as const satisfies Record<string, WalletErrorEntry>;

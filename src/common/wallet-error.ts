@@ -1,5 +1,5 @@
 import { HttpException } from '@nestjs/common';
-import { WALLET_ERROR_CATALOG } from './wallet-error-catalog';
+import { WALLET_ERROR_CATALOG, WALLET_ERROR_REASONS } from './wallet-error-catalog';
 
 export type WalletErrorBody = {
   statusCode: number;
@@ -18,16 +18,31 @@ export type WalletErrorBody = {
   max?: number;
   /** For `SparkInvoiceSendOpen`: the send of the account that holds the invoice. */
   sendId?: string;
+  /** For `DestinationUnsupported` of a scan-to-pay target: why it is refused (`hostNotAllowed`). */
+  reason?: WalletErrorReason;
 };
+
+/** The reasons of a code that has a sentence of its own for one of them (`WALLET_ERROR_REASONS`). */
+export type WalletErrorReason = keyof typeof WALLET_ERROR_REASONS;
 
 /**
  * Fields an error may carry besides its code: `prepareId` (`PaymentUnresolved`), `min` and `max` of
- * `FeeRateOutOfRange`, and `sendId` (`SparkInvoiceSendOpen`: the Spark send that holds the invoice).
+ * `FeeRateOutOfRange`, `sendId` (`SparkInvoiceSendOpen`: the Spark send that holds the invoice) and `reason`
+ * (a reason of `WALLET_ERROR_REASONS`, whose sentence replaces the code's).
  */
-export type WalletErrorDetails = { prepareId?: string; min?: number; max?: number; sendId?: string };
+export type WalletErrorDetails = {
+  prepareId?: string;
+  min?: number;
+  max?: number;
+  sendId?: string;
+  reason?: WalletErrorReason;
+};
 
 export function walletError(status: number, code: string, details: WalletErrorDetails = {}): HttpException {
-  const entry = WALLET_ERROR_CATALOG[code];
+  const catalogEntry = WALLET_ERROR_CATALOG[code];
+  // A reason with a sentence of its own: the user is told why, not only what kind of refusal it is.
+  const entry =
+    catalogEntry && details.reason ? { ...catalogEntry, ...WALLET_ERROR_REASONS[details.reason] } : catalogEntry;
   const body: WalletErrorBody = entry
     ? {
         statusCode: status,
@@ -85,6 +100,9 @@ export const WalletErrors = {
   // `POST /v1/wallet/destination` (README.md, "Destination"); in the catalog, so each carries a sentence for the user.
   destinationUnrecognized: () => walletError(400, 'DestinationUnrecognized'),
   destinationUnsupported: () => walletError(400, 'DestinationUnsupported'),
+  // An LNURL-pay or a Lightning address of a host that is not on the environment's list (docs/spark-scan-to-pay.md,
+  // section 4): the same code, with the reason and its own sentence.
+  destinationHostNotAllowed: () => walletError(400, 'DestinationUnsupported', { reason: 'hostNotAllowed' }),
   destinationOtherNetwork: () => walletError(400, 'DestinationOtherNetwork'),
   destinationExpired: () => walletError(400, 'DestinationExpired'),
 };
