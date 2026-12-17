@@ -52,12 +52,13 @@ Check every pull request for each of these points; each one that is not met is a
    (`/v1/lnurlp/cb/<id>?amount=&quote=`) to the DFX API and signs only if the answer's invoice is the one of the
    package. Host and link id come from the scanned text, never from a server answer, and the host from the fixed list
    per environment in `@dfx.swiss/wallet` (`SPARK_LNURL_DIRECT_HOSTS`); the request carries no login, no wallet data
-   and no payer data, and its answer is used for this comparison only. For a Lightning address or an LNURL-pay
-   (owner decision D2) the device sends, in the same place, the `GET` of the pay request and of its callback (with
-   only `amount`) to the host named in the scanned text itself (the callback on that same host), and signs only if
-   the invoice is the one of the package. Every other DFX API request of the wallet for
-   scan to pay (the pay request, a lookup, a renewal) stays with the sync service; a client change that sends one, or
-   that takes host, link id or callback from a server answer, is a defect.
+   and no payer data, and its answer is used for this comparison only. For a Lightning address or an LNURL-pay of a
+   third-party server (owner decision D2, reversed flow) the device itself sends the `GET` of the pay request to the
+   host named in the scanned text and, once the user entered the amount, the `GET` of its callback (with only
+   `amount`, on that same host); the invoice it gets is the one it hands to wallet-api as the destination and the only
+   one it signs. wallet-api makes no request to such a host and stores no lookup of it. Every other DFX API request of
+   the wallet for scan to pay (the pay request of a DFX link, a lookup, a renewal) stays with the sync service; a
+   client change that sends one, or that takes host, link id or callback from a server answer, is a defect.
 9. A document that contradicts the rule is corrected in the same pull request.
 
 ## Switch changes

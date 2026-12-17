@@ -14,11 +14,18 @@ import { isBip21, parseBip21 } from './bip21';
  */
 export type DestinationAnswer = {
   /**
-   * `lnurlPay` (an LNURL-pay, also a DFX payment link) and `lightningAddress` need a lookup through the sync service
-   * before they can be paid; only while the lookup `lnurl` is on and their host is reachable: a listed DFX API host or
-   * a public third-party LNURL server (owner decision D2, `LnurlHostList.reachable`, docs/spark-scan-to-pay.md).
+   * `lnurlPay` (an LNURL-pay, also a DFX payment link) and `lightningAddress` are answered only while the lookup `lnurl`
+   * is on and their host is reachable: a listed DFX API host or a public third-party LNURL server (owner decision D2,
+   * `LnurlHostList.reachable`, docs/spark-scan-to-pay.md). `resolver` says who resolves them.
    */
   kind: 'bolt11' | 'sparkAddress' | 'bitcoinAddress' | 'lnurlPay' | 'lightningAddress';
+  /**
+   * For `lnurlPay` and `lightningAddress` only: `service` for a link of a listed DFX API host, which the sync service
+   * resolves in a lookup (`POST /v1/wallet/lnurl/lookups`); `device` for a third-party server, whose pay request and
+   * invoice the device fetches itself and hands to `POST /v1/wallet/spark/send` as a BOLT11 destination (owner decision
+   * D2, reversed flow): this service fetches nothing of such a server and stores no lookup of it.
+   */
+  resolver?: 'service' | 'device';
   /** The wallet family that pays it. */
   family: 'spark' | 'bitcoin';
   /** The destination as the send routes take it: the invoice in lower case, the address in its canonical form. */
@@ -49,7 +56,7 @@ export type DestinationContext = {
   families: { bitcoin: boolean; spark: boolean };
   /**
    * The LNURL lookup: off (absent or `enabled` false) every LNURL and Lightning address is refused as before stage 2;
-   * on, an LNURL-pay or Lightning address of a reachable host is answered for a lookup.
+   * on, an LNURL-pay or Lightning address of a reachable host is answered with its `resolver`.
    */
   lnurl?: { enabled: boolean; hosts: LnurlHostList };
   /** The Bitcoin network the wallet pays on. */
@@ -122,7 +129,8 @@ function bitcoinAnswer(text: string, amountSats: number | null, context: Destina
  * An LNURL target while the lookup is on: LNURL-withdraw, -auth and -channel are refused as unsupported (owner
  * decision), a broken LNURL as unrecognised, a target while spark is off as unsupported, and a target of a host that is
  * not reachable (neither listed nor a public name over https on the default port) as unsupported with the reason
- * `hostNotAllowed`. Undefined for text in no LNURL form.
+ * `hostNotAllowed`; `resolver` `service` for a listed host, `device` for a third-party one. Undefined for text in no
+ * LNURL form.
  */
 function lnurlAnswer(
   text: string,
@@ -139,21 +147,23 @@ function lnurlAnswer(
   if (!context.families.spark) {
     throw WalletErrors.destinationUnsupported();
   }
-  if (!lnurl.hosts.reachable(read.target.url)) {
+  const reachable = lnurl.hosts.reachable(read.target.url);
+  if (!reachable) {
     throw WalletErrors.destinationHostNotAllowed();
   }
   return {
     kind: read.target.kind,
     family: 'spark',
     normalized: read.target.url.toString(),
+    resolver: reachable.dfx ? 'service' : 'device',
     ...(read.target.address ? { address: read.target.address } : {}),
   };
 }
 
 /**
  * The `lightning` value of a BIP-21 URI next to an address, when it is an LNURL-pay or a Lightning address that can be
- * looked up (spark on, the lookup on, a reachable host): the answer for that lookup (Lightning first). Undefined for every
- * other value and for one that would be refused: the URI's address is paid instead.
+ * resolved (spark on, the lookup on, a reachable host): the answer for it (Lightning first). Undefined for every other
+ * value and for one that would be refused: the URI's address is paid instead.
  */
 function lookupBesideAddress(value: string, context: DestinationContext): DestinationAnswer | undefined {
   if (!context.families.spark || !context.lnurl?.enabled) {

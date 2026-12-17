@@ -17,12 +17,6 @@ export type LnurlResolveRequest = {
   seenAmountSats?: number;
   /** The time expiries are compared with, Unix milliseconds. */
   now: number;
-  /**
-   * The target is on the fixed DFX API host list (`LnurlHostList.listed`). Only there is a pay request read as
-   * OpenCryptoPay and the DFX API's 404 of D3 read as `noLightning`; a third-party LNURL server (owner decision D2) is
-   * a plain LNURL-pay, whatever it answers. Absent: not listed.
-   */
-  dfxHost?: boolean;
 };
 
 /** The tags of LNURLs that are no pay request; behind a plain LNURL they are the wallet's "not supported" state. */
@@ -115,7 +109,7 @@ function isoDate(value: unknown): Date {
 }
 
 /** The offer of a pay request, before its invoice: every value checked, OpenCryptoPay recognised. */
-function readPayRequest(target: LnurlTarget, answer: unknown, now: number, dfxHost: boolean): ScanToPayOffer {
+function readPayRequest(target: LnurlTarget, answer: unknown, now: number): ScanToPayOffer {
   if (!isRecord(answer)) {
     fail('malformedAnswer');
   }
@@ -157,8 +151,7 @@ function readPayRequest(target: LnurlTarget, answer: unknown, now: number, dfxHo
     minSendableMsat,
     maxSendableMsat,
   };
-  // OpenCryptoPay only from a DFX API host of the fixed list; a quote of any other server is no DFX quote.
-  if (!dfxHost || !Array.isArray(answer.transferAmounts) || !isRecord(answer.quote)) {
+  if (!Array.isArray(answer.transferAmounts) || !isRecord(answer.quote)) {
     return offer;
   }
   return readOpenCryptoPay(offer, answer, answer.transferAmounts, answer.quote, now);
@@ -279,7 +272,7 @@ function readInvoice(offer: ScanToPayOffer, answer: unknown, amountMsat: number,
   };
 }
 
-function requestFailure(error: unknown, step: 'payRequest' | 'callback', dfxHost: boolean): never {
+function requestFailure(error: unknown, step: 'payRequest' | 'callback'): never {
   if (!(error instanceof LnurlRequestError)) {
     throw error;
   }
@@ -289,7 +282,7 @@ function requestFailure(error: unknown, step: 'payRequest' | 'callback', dfxHost
   if (error.reason === 'status') {
     // A DFX pay request whose quote has no Lightning transfer amount answers exactly this 404 (owner decision D3):
     // the link offers no Lightning payment, the wallet's "not supported" state.
-    if (dfxHost && step === 'payRequest' && error.status === 404 && error.answerMessage === DFX_NO_LIGHTNING_MESSAGE) {
+    if (step === 'payRequest' && error.status === 404 && error.answerMessage === DFX_NO_LIGHTNING_MESSAGE) {
       fail('noLightning');
     }
     // A DFX pay request answers 404 without a pending payment and 409 for a completed one (payment-link.service.ts).
@@ -304,17 +297,14 @@ function requestFailure(error: unknown, step: 'payRequest' | 'callback', dfxHost
  */
 export async function resolveLnurl(getJson: LnurlGetJson, request: LnurlResolveRequest): Promise<LnurlResolution> {
   try {
-    const dfxHost = request.dfxHost === true;
-    const payRequest = await getJson(request.target.url).catch((error: unknown) =>
-      requestFailure(error, 'payRequest', dfxHost),
-    );
-    const offer = readPayRequest(request.target, payRequest, request.now, dfxHost);
+    const payRequest = await getJson(request.target.url).catch((error: unknown) => requestFailure(error, 'payRequest'));
+    const offer = readPayRequest(request.target, payRequest, request.now);
     const amountMsat = chooseAmount(offer, request);
     if (amountMsat === undefined) {
       return { status: 'amountRequired', offer };
     }
     const answer = await getJson(callbackRequest(offer, amountMsat)).catch((error: unknown) =>
-      requestFailure(error, 'callback', dfxHost),
+      requestFailure(error, 'callback'),
     );
     const invoice = readInvoice(offer, answer, amountMsat, request.now);
     const expiresAt = offer.expiresAt && offer.expiresAt < invoice.expiresAt ? offer.expiresAt : invoice.expiresAt;

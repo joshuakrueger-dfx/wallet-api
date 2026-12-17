@@ -195,9 +195,9 @@ The lookups reach no other service. `walletLookups` of `src/config/environments/
 
 **LNURL lookups** (scan to pay, [docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md)). `POST /v1/wallet/lnurl/lookups`
 writes what the user scanned to `lnurl_lookup` (migration `1799190000000-LnurlLookup`); the sync service resolves it at
-the listed DFX API host or, for an LNURL-pay or a Lightning address, at a third-party LNURL server through its public
-fetch (owner decision D2; `src/config/lnurl-hosts.ts`, `src/sync/lnurl/public-fetch.ts`, without a login) and writes
-the result; `GET
+the listed DFX API host (`src/config/lnurl-hosts.ts`, without a login) and writes the result. A third-party server is
+no lookup (owner decision D2, reversed flow): the destination check answers it with `resolver` `device`, the device
+fetches its invoice itself and sends it as a BOLT11 destination; `GET
 /v1/wallet/lnurl/lookups/:id` answers from the row. Guard order: 403 `WalletFamilyDisabled` while `spark` is off, 403
 `LookupDisabled` while `lnurl` is off, then the session (401), the body (400), and for the POST the budget of the account
 (429 `LnurlLookupRateLimited`, 20 per minute in each instance).
@@ -789,10 +789,12 @@ What the input can be:
   `lightning:`), an `lnurlp://` URI, a link with an LNURL in its `lightning` parameter (the DFX payment page
   `https://app.dfx.swiss/pl?lightning=LNURL1...`), a DFX API payment-link URL (`/v1/lnurlp/<id>`, `/v1/plp`,
   `/v1/paymentLink/payment`): `kind` `lnurlPay`; `name@domain`: `kind` `lightningAddress` with `address`. `normalized`
-  is the URL of the pay request; the sync service resolves it (src/sync/lnurl/lnurl-resolver.ts). The host must be on
-  the fixed list of the environment or, owner decision D2, a third-party LNURL server: a public name over https on the
-  default port without user info (`src/config/lnurl-hosts.ts`, [docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md),
-  section 4; OpenCryptoPay only on the fixed list); every other host answers `DestinationUnsupported` with `reason` `hostNotAllowed` and the sentence of that
+  is the URL of the pay request. The host must be on the fixed list of the environment (`resolver` `service`: the sync
+  service resolves it in a lookup, src/sync/lnurl/lnurl-resolver.ts) or, owner decision D2, a third-party LNURL
+  server: a public name over https on the default port without user info (`resolver` `device`: the device fetches the
+  pay request and the invoice itself and sends that invoice as a BOLT11 destination; this service asks nothing there;
+  `src/config/lnurl-hosts.ts`, [docs/spark-scan-to-pay.md](docs/spark-scan-to-pay.md), section 4; OpenCryptoPay only
+  on the fixed list); every other host answers `DestinationUnsupported` with `reason` `hostNotAllowed` and the sentence of that
   reason as `userMessage` ("This payment request leads to a server the wallet does not pay. …",
   `WALLET_ERROR_REASONS`), and LNURL-withdraw, -auth and -channel answer `DestinationUnsupported` as well. While the
   lookup is off every LNURL and Lightning address answers `DestinationUnsupported` as below.

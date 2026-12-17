@@ -7,7 +7,6 @@ import {
   LnurlClient,
   LnurlRequestError,
 } from '../../../src/sync/lnurl/lnurl-client';
-import { PublicFetchError } from '../../../src/sync/lnurl/public-fetch';
 
 type Call = { url: string; init: RequestInit };
 
@@ -52,75 +51,12 @@ describe('the LNURL client of the sync service', () => {
     expect(calls[0].init.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it('sends nothing to a host that is not reachable', async () => {
-    const fetchImpl = jest.fn();
-    const publicGetImpl = jest.fn();
-    const lnurl = new LnurlClient(LnurlHostList.forEnvironment('prd', undefined), fetchImpl, 1000, publicGetImpl);
-    for (const url of [
-      'http://api.dfx.swiss/x',
-      'https://api.dfx.swiss:8443/x',
-      'https://127.0.0.1/x',
-      'https://[::1]/x',
-      'https://localhost/x',
-      'https://printer.local/x',
-      'https://u:p@pay.example.com/x',
-    ]) {
+  it('sends nothing to a host that is not listed', async () => {
+    const { client: lnurl, fetchImpl } = client(() => json({}));
+    for (const url of ['https://evil.example/lnurlp/x', 'http://api.dfx.swiss/x', 'https://dev.api.dfx.swiss/x']) {
       expect(await reason(lnurl.getJson(new URL(url)))).toEqual({ reason: 'hostNotAllowed' });
     }
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(publicGetImpl).not.toHaveBeenCalled();
-  });
-
-  // Owner decision D2: a third-party LNURL server is asked only through the public fetch (public-fetch.ts).
-  describe('a third-party LNURL server', () => {
-    const url = new URL('https://pay.example.com/.well-known/lnurlp/alice');
-    const third = (answer: () => Promise<string>) => {
-      const fetchImpl = jest.fn();
-      const publicGetImpl = jest.fn(answer);
-      return {
-        lnurl: new LnurlClient(LnurlHostList.forEnvironment('prd', undefined), fetchImpl, 1234, publicGetImpl),
-        fetchImpl,
-        publicGetImpl,
-      };
-    };
-
-    it('is asked through the public fetch with the headers and the limits, never with fetch', async () => {
-      const { lnurl, fetchImpl, publicGetImpl } = third(async () => '{"tag":"payRequest"}');
-      await expect(lnurl.getJson(url)).resolves.toEqual({ tag: 'payRequest' });
-      expect(fetchImpl).not.toHaveBeenCalled();
-      expect(publicGetImpl.mock.calls).toEqual([
-        [
-          url,
-          { accept: 'application/json', 'user-agent': expect.stringMatching(/^DFX-wallet-sync\//) },
-          { timeoutMs: 1234, maxBytes: LNURL_MAX_BYTES, refusalMaxBytes: LNURL_REFUSAL_MAX_BYTES },
-        ],
-      ]);
-    });
-
-    it('maps its failures: a private address to hostNotAllowed, a refusal with its message, the rest unreachable', async () => {
-      const failing = (error: Error) => third(() => Promise.reject(error)).lnurl.getJson(url);
-      expect(await reason(failing(new PublicFetchError('privateAddress')))).toEqual({ reason: 'hostNotAllowed' });
-      const refused = (await failing(new PublicFetchError('status', 404, '{"message":"Unknown user"}')).catch(
-        (error: unknown) => error,
-      )) as LnurlRequestError;
-      expect([refused.reason, refused.status, refused.answerMessage]).toEqual(['status', 404, 'Unknown user']);
-      const bare = (await failing(new PublicFetchError('status', 429)).catch(
-        (error: unknown) => error,
-      )) as LnurlRequestError;
-      expect([bare.reason, bare.status, bare.answerMessage]).toEqual(['status', 429, undefined]);
-      expect(await reason(failing(new PublicFetchError('unreachable', 500)))).toEqual({
-        reason: 'unreachable',
-        status: 500,
-      });
-      expect(await reason(failing(new TypeError('bug')))).toEqual({ reason: 'unreachable' });
-      expect(await reason(third(async () => '<html>').lnurl.getJson(url))).toEqual({ reason: 'unreachable' });
-    });
-
-    it('uses the public fetch of public-fetch.ts by default', async () => {
-      const lnurl = new LnurlClient(LnurlHostList.forEnvironment('prd', undefined), jest.fn(), 3000);
-      const error = await lnurl.getJson(new URL('https://wallet-api-test.invalid/x')).catch((failed) => failed);
-      expect((error as LnurlRequestError).reason).toBe('unreachable');
-    });
   });
 
   it('connects to the mapped origin of a local link', async () => {

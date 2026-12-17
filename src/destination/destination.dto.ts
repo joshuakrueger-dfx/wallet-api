@@ -34,6 +34,13 @@ export class DestinationDto {
   @ApiProperty({ enum: ['bolt11', 'sparkAddress', 'bitcoinAddress', 'lnurlPay', 'lightningAddress'] })
   kind: string;
 
+  @ApiPropertyOptional({
+    enum: ['service', 'device'],
+    description:
+      'For lnurlPay and lightningAddress: `service` for a link of a listed DFX API host, resolved in a lookup; `device` for a third-party server, whose invoice the device fetches itself and sends as a BOLT11 destination.',
+  })
+  resolver?: string;
+
   @ApiProperty({ enum: ['spark', 'bitcoin'], description: 'The wallet family that pays the destination.' })
   family: string;
 

@@ -22,8 +22,9 @@ export const LNURL_LOCAL_ORIGINS_VARIABLE = 'LNURL_LOCAL_ORIGINS';
 export type ListedLnurl = { link: URL; connect: URL };
 
 /**
- * A URL the wallet resolves: one of a listed DFX API host (`dfx`, OpenCryptoPay is recognised only there), or of a
- * third-party LNURL server (owner decision D2), which the sync service reaches through its public fetch only.
+ * A URL the wallet resolves: one of a listed DFX API host (`dfx`: the sync service resolves it in a lookup), or of a
+ * third-party LNURL server (owner decision D2, reversed flow), whose invoice the device fetches itself; this service
+ * makes no request to such a server.
  */
 export type ReachableLnurl = ListedLnurl & { dfx: boolean };
 
@@ -34,8 +35,8 @@ const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 /**
  * True for a host name that may name a third-party LNURL server (owner decision D2): a DNS name of at least two
  * labels with a top-level label that is no number, and not under a local suffix (so never `localhost`). IP literals are
- * refused: a payment request names its server by name, and every address a name resolves to is checked again by the
- * sync service before it connects (`src/sync/lnurl/public-fetch.ts`).
+ * refused: a payment request names its server by name. The device applies the same rule (`sparkLnurlServerHost` of
+ * `@dfx.swiss/wallet`) before it asks such a server.
  */
 export function publicLnurlHost(hostname: string): boolean {
   const name = hostname.toLowerCase().replace(/\.$/, '');

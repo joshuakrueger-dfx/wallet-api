@@ -26,7 +26,6 @@ async function offerOf(payRequest: unknown, pr = dfxInvoice()): Promise<ScanToPa
   const result = await resolveLnurl(async (url) => (url.toString().startsWith(CALLBACK) ? { pr } : payRequest), {
     target: { kind: 'lnurlPay', url: new URL(LINK) },
     now: NOW,
-    dfxHost: true,
   });
   if (result.status !== 'invoice') {
     throw new Error(`no invoice: ${JSON.stringify(result)}`);

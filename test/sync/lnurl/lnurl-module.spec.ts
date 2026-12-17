@@ -1,5 +1,4 @@
 import { WALLET_ENVIRONMENTS } from '../../../src/config/environment';
-import { LnurlHostList } from '../../../src/config/lnurl-hosts';
 import { readWalletFamilies } from '../../../src/config/wallet-families';
 import { readWalletLookups } from '../../../src/config/wallet-lookups';
 import { LnurlLookupRow } from '../../../src/lnurl/lnurl-lookup.store';
@@ -128,9 +127,9 @@ describe('the LNURL module of the sync service', () => {
     ]);
   });
 
-  it('sends nothing to a host that is not reachable', async () => {
+  it('sends nothing to a host that is not on the list of the environment', async () => {
     const db = new RecordingDb((sql) =>
-      sql.includes('ORDER BY') ? [row({ target: 'https://127.0.0.1/v1/lnurlp/pl_1' })] : [{ id: 'x' }],
+      sql.includes('ORDER BY') ? [row({ target: 'https://dev.api.dfx.swiss/v1/lnurlp/pl_1' })] : [{ id: 'x' }],
     );
     const fetch = jest.fn();
     const module = await lnurlModule({ enabled: () => true, fetch, now: () => NOW })(context(db));
@@ -192,8 +191,7 @@ describe('the LNURL module of the sync service', () => {
       seenAmountSats: SATS,
       requestedAt: new Date(NOW),
     };
-    const hosts = LnurlHostList.forEnvironment('prd', undefined);
-    const result = await resolveLookup(getJson, lookup, NOW, hosts);
+    const result = await resolveLookup(getJson, lookup, NOW);
     expect(result).toMatchObject({
       status: 'invoice',
       offer: { kind: 'lightningAddress', address: 'bob@api.dfx.swiss', invoice: { amountSats: SATS } },
@@ -204,31 +202,11 @@ describe('the LNURL module of the sync service', () => {
     ]);
     // Without amounts and address, a range answers amountRequired; a fixed amount the user saw differently changes.
     const plain = { ...lookup, kind: 'lnurlPay' as const, address: null, amountSats: null, seenAmountSats: null };
-    expect((await resolveLookup(getJson, plain, NOW, hosts)).status).toBe('amountRequired');
+    expect((await resolveLookup(getJson, plain, NOW)).status).toBe('amountRequired');
     const fixed = jest.fn(async () => ocpPayRequest());
-    expect(await resolveLookup(fixed, { ...plain, seenAmountSats: SATS + 1 }, NOW, hosts)).toMatchObject({
+    expect(await resolveLookup(fixed, { ...plain, seenAmountSats: SATS + 1 }, NOW)).toMatchObject({
       status: 'failed',
       code: 'amountChanged',
     });
-  });
-
-  // Owner decision D2: the fixed list stays for OpenCryptoPay. The same answer of a third-party server is a plain
-  // LNURL-pay: no quote, no fiat amount, no Lightning entry chosen.
-  it('reads OpenCryptoPay only at a listed DFX API host', async () => {
-    const hosts = LnurlHostList.forEnvironment('prd', undefined);
-    const at = (target: string) => ({ ...(row() as never as LnurlLookupRow), target, requestedAt: new Date(NOW) });
-    const ocp = jest.fn(async () => ocpPayRequest({ transferAmounts: [] }));
-    const listed = await resolveLookup(ocp, at(LINK), NOW, hosts);
-    expect(listed).toMatchObject({ status: 'failed', code: 'noLightning', offer: { kind: 'openCryptoPay' } });
-    const elsewhere = jest.fn(async () =>
-      ocpPayRequest({ transferAmounts: [], callback: 'https://pay.example.com/v1/lnurlp/cb/pl_1' }),
-    );
-    const foreign = await resolveLookup(elsewhere, at('https://pay.example.com/v1/lnurlp/pl_1'), NOW, hosts);
-    expect(foreign.status === 'failed' ? foreign.code : foreign.status).not.toBe('noLightning');
-    expect((foreign as { offer?: { kind: string; quote?: unknown; fiat?: unknown } }).offer).toMatchObject({
-      kind: 'lnurlPay',
-    });
-    expect((foreign as { offer?: { quote?: unknown; fiat?: unknown } }).offer?.quote).toBeUndefined();
-    expect((foreign as { offer?: { quote?: unknown; fiat?: unknown } }).offer?.fiat).toBeUndefined();
   });
 });
