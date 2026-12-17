@@ -74,15 +74,27 @@ export type SignRequestStatusRow = { status: string; expired: boolean };
  */
 export const SPARK_ANSWER_TOO_LARGE_CODE = 'answer-too-large';
 
+/** The payment methods of the SDK that the payment list answers; a payment of another method is not listed. */
+export const LISTED_PAYMENT_METHODS = ['lightning', 'spark'] as const;
+
+/**
+ * A payment of the list, as stored by the sync service. `direction` and `status` are closed sets of the table (its
+ * CHECK constraints), `method` is one of `LISTED_PAYMENT_METHODS` (the query lists no other).
+ */
 export type PaymentRow = {
   id: string;
-  direction: string;
-  method: string;
-  status: string;
+  direction: 'send' | 'receive';
+  method: (typeof LISTED_PAYMENT_METHODS)[number];
+  status: 'pending' | 'completed' | 'failed';
   amountSats: number;
   feeSats: number;
   paidAt: Date;
-  details: unknown;
+  /** The BOLT11 invoice the SDK reports with a Lightning payment, or null. */
+  invoice: string | null;
+  /** The description the SDK reports with a Lightning payment, or null. */
+  description: string | null;
+  /** The destination of the account's send that made this payment (`spark_send_request.payment_id`), or null. */
+  sendDestination: string | null;
 };
 
 export type ReceiveRow = {
@@ -478,12 +490,23 @@ export class SparkStore {
     return row ? { status: row.status, expired: row.expired === true } : undefined;
   }
 
+  /**
+   * The Lightning and Spark payments of the account, newest first; `offset` and `limit` count these payments only.
+   * A payment of another method of the SDK (a token, an on-chain deposit or withdrawal) is not listed: its amount is
+   * no amount in sats of this wallet's balance history, and this service starts none. With each payment the
+   * destination of the account's send that made it, the newest when several name it.
+   */
   async payments(accountId: string, offset: number, limit: number): Promise<PaymentRow[]> {
     const rows = await this.db.query(
-      `SELECT "id", "direction", "method", "status", "amount_sats", "fee_sats", "paid_at", "details"
-       FROM "spark_payment" WHERE "wallet_account_id" = $1
-       ORDER BY "paid_at" DESC, "id" OFFSET $2 LIMIT $3`,
-      [accountId, offset, limit],
+      `SELECT p."id", p."direction", p."method", p."status", p."amount_sats", p."fee_sats", p."paid_at",
+              p."details" ->> 'invoice' AS "invoice", p."details" ->> 'description' AS "description",
+              (SELECT s."destination" FROM "spark_send_request" AS s
+               WHERE s."wallet_account_id" = p."wallet_account_id" AND s."payment_id" = p."id"
+               ORDER BY s."created_at" DESC, s."id" LIMIT 1) AS "send_destination"
+       FROM "spark_payment" AS p
+       WHERE p."wallet_account_id" = $1 AND p."method" = ANY($4::text[])
+       ORDER BY p."paid_at" DESC, p."id" OFFSET $2 LIMIT $3`,
+      [accountId, offset, limit, [...LISTED_PAYMENT_METHODS]],
     );
     return rows.map((row) => ({
       id: row.id,
@@ -493,7 +516,9 @@ export class SparkStore {
       amountSats: sats(row.amount_sats) as number,
       feeSats: sats(row.fee_sats) as number,
       paidAt: row.paid_at,
-      details: row.details,
+      invoice: row.invoice ?? null,
+      description: row.description ?? null,
+      sendDestination: row.send_destination ?? null,
     }));
   }
 

@@ -1,8 +1,8 @@
 import { bolt11ExpiresAt, decodeBolt11 } from '../../src/spark/bolt11';
 import { HttpException } from '@nestjs/common';
 import { decodeSparkAddress } from '../../src/addresses/spark-address';
-import { SPARK_LIMITS, SparkService } from '../../src/spark/spark.service';
-import type { SparkStore } from '../../src/spark/spark.store';
+import { SPARK_LIMITS, SparkService, paymentView } from '../../src/spark/spark.service';
+import type { PaymentRow, SparkStore } from '../../src/spark/spark.store';
 import { KEY_2G, VALID_SPARK_ADDRESS, sparkAddress } from '../spark-address.fixtures';
 import { signSparkMessage } from '../spark-identity-proof.fixtures';
 import {
@@ -496,6 +496,100 @@ describe('SparkService sign requests', () => {
 });
 
 describe('SparkService payments, receive and send', () => {
+  describe('the shape of a payment', () => {
+    const row = (overrides: Partial<PaymentRow> = {}): PaymentRow => ({
+      id: 'p1',
+      direction: 'send',
+      method: 'spark',
+      status: 'completed',
+      amountSats: 2500,
+      feeSats: 3,
+      paidAt: AT,
+      invoice: null,
+      description: null,
+      sendDestination: null,
+      ...overrides,
+    });
+
+    it('has exactly the documented fields', () => {
+      expect(Object.keys(paymentView(row())).sort()).toEqual(
+        [
+          'address',
+          'amountSats',
+          'description',
+          'direction',
+          'feeSats',
+          'id',
+          'invoice',
+          'kind',
+          'status',
+          'time',
+        ].sort(),
+      );
+      expect(paymentView(row())).toEqual({
+        id: 'p1',
+        direction: 'out',
+        kind: 'spark',
+        status: 'completed',
+        amountSats: 2500,
+        feeSats: 3,
+        time: AT.toISOString(),
+        invoice: null,
+        address: null,
+        description: null,
+      });
+    });
+
+    it.each([
+      ['send', 'out'],
+      ['receive', 'in'],
+    ] as const)('answers the direction %s as %s', (direction, expected) => {
+      expect(paymentView(row({ direction })).direction).toBe(expected);
+    });
+
+    it.each(['lightning', 'spark'] as const)('answers the kind %s', (method) => {
+      expect(paymentView(row({ method })).kind).toBe(method);
+    });
+
+    it.each(['pending', 'completed', 'failed'] as const)('answers the status %s', (status) => {
+      expect(paymentView(row({ status })).status).toBe(status);
+    });
+
+    it('names the Spark address of the send that made a sent payment', () => {
+      expect(paymentView(row({ sendDestination: 'spark1address' }))).toMatchObject({
+        address: 'spark1address',
+        invoice: null,
+      });
+    });
+
+    it('names the invoice of a Lightning payment: the one the SDK reports, else the one the send named', () => {
+      const lightning = { method: 'lightning' } as const;
+      expect(paymentView(row({ ...lightning, invoice: 'lnbc1sdk', sendDestination: 'lnbc1send' }))).toMatchObject({
+        invoice: 'lnbc1sdk',
+        address: null,
+      });
+      expect(paymentView(row({ ...lightning, sendDestination: 'lnbc1send' }))).toMatchObject({
+        invoice: 'lnbc1send',
+        address: null,
+      });
+      // An invoice that was paid over Spark is still an invoice, never an address.
+      expect(paymentView(row({ sendDestination: 'lnbc1send' }))).toMatchObject({ invoice: 'lnbc1send', address: null });
+    });
+
+    it('names neither for a received payment without an invoice, and carries the description', () => {
+      expect(paymentView(row({ direction: 'receive' }))).toMatchObject({ invoice: null, address: null });
+      expect(paymentView(row({ description: 'tea' })).description).toBe('tea');
+    });
+
+    it('never answers a field of the SDK', () => {
+      const view = paymentView({ ...row(), details: { preimage: 'SECRET' }, method: 'spark' } as PaymentRow);
+      expect(JSON.stringify(view)).not.toContain('SECRET');
+      expect(view).not.toHaveProperty('details');
+      expect(view).not.toHaveProperty('method');
+      expect(view).not.toHaveProperty('paidAt');
+    });
+  });
+
   it('lists payments with the default page and with a given one', async () => {
     const { service, store } = setup();
     store.payments.mockResolvedValue([
@@ -507,20 +601,24 @@ describe('SparkService payments, receive and send', () => {
         amountSats: 1000,
         feeSats: 0,
         paidAt: AT,
-        details: {},
+        invoice: 'lnbc1invoice',
+        description: 'tea',
+        sendDestination: null,
       },
     ]);
     await expect(service.payments(ACCOUNT)).resolves.toEqual({
       payments: [
         {
           id: 'p1',
-          direction: 'receive',
-          method: 'lightning',
+          direction: 'in',
+          kind: 'lightning',
           status: 'completed',
           amountSats: 1000,
           feeSats: 0,
-          paidAt: AT.toISOString(),
-          details: {},
+          time: AT.toISOString(),
+          invoice: 'lnbc1invoice',
+          address: null,
+          description: 'tea',
         },
       ],
     });
