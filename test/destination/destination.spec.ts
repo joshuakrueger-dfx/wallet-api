@@ -315,19 +315,35 @@ describe('a BIP-21 URI', () => {
     });
   });
 
-  it('answers the address when the invoice cannot be paid or the spark family is off', () => {
-    const withAmount = { ...bitcoin, amountSats: 250_000, amountSource: 'uri' };
-    for (const value of [
-      EXPIRED_INVOICE,
-      TESTNET_INVOICE,
-      VALID_SPARK_ADDRESS,
-      `lnurl1${'dp68gurn8ghj7'.repeat(8)}`,
-      'nonsense',
-      '',
+  // Owner decision of 2026-12-17: never silently. The answer names the fallback and why the Lightning value was not
+  // taken, so the client shows the payment as on-chain, not Lightning, and the user confirms that.
+  it('answers the address as the on-chain fallback, with the reason, when the lightning value cannot be paid', () => {
+    const withAmount = (reason: string) => ({
+      ...bitcoin,
+      amountSats: 250_000,
+      amountSource: 'uri',
+      fallback: { from: 'lightning', reason },
+    });
+    for (const [value, reason] of [
+      [EXPIRED_INVOICE, 'expired'],
+      [TESTNET_INVOICE, 'otherNetwork'],
+      [VALID_SPARK_ADDRESS, 'unsupported'],
+      [`lnurl1${'dp68gurn8ghj7'.repeat(8)}`, 'unsupported'],
+      ['nonsense', 'unrecognized'],
+      ['', 'unrecognized'],
     ]) {
-      expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0025&lightning=${value}`, context())).toEqual(withAmount);
+      expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0025&lightning=${value}`, context())).toEqual(
+        withAmount(reason),
+      );
     }
-    expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0025&lightning=${INVOICE}`, SPARK_OFF)).toEqual(withAmount);
+    expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0025&lightning=${INVOICE}`, SPARK_OFF)).toEqual(
+      withAmount('unsupported'),
+    );
+  });
+
+  it('answers a plain address without a lightning value as before, with no fallback', () => {
+    expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0025`, context())).not.toHaveProperty('fallback');
+    expect(classifyDestination(ADDRESS, context())).not.toHaveProperty('fallback');
   });
 
   it('answers what the lightning value is when the URI has no address', () => {
@@ -462,24 +478,26 @@ describe('LNURL targets while the lookup is on (docs/spark-scan-to-pay.md)', () 
     });
 
     it('pays the address instead when the lightning value would be refused', () => {
-      for (const value of [
-        encodeLnurl('https://evil.example/lnurlp/x'),
-        'alice%40lightning.example',
-        'lnurlw://api.dfx.swiss/withdraw?k1=abc',
-        `lnurl1${'dp68gurn8ghj7'.repeat(8)}`,
-        'nonsense',
+      for (const [value, reason] of [
+        [encodeLnurl('https://evil.example/lnurlp/x'), 'hostNotAllowed'],
+        ['alice%40lightning.example', 'hostNotAllowed'],
+        ['lnurlw://api.dfx.swiss/withdraw?k1=abc', 'unsupported'],
+        [`lnurl1${'dp68gurn8ghj7'.repeat(8)}`, 'unrecognized'],
+        ['nonsense', 'unrecognized'],
       ]) {
-        expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0001&lightning=${value}`, on())).toEqual(
-          onChain(10_000),
-        );
+        expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0001&lightning=${value}`, on())).toEqual({
+          ...onChain(10_000),
+          fallback: { from: 'lightning', reason },
+        });
       }
     });
 
     it('pays the address while the lookup or the spark family is off', () => {
       const uri = `bitcoin:${ADDRESS}?lightning=${encodeLnurl(link)}`;
-      expect(classifyDestination(uri, context({ lnurl: { enabled: false, hosts } }))).toEqual(onChain());
-      expect(classifyDestination(uri, context())).toEqual(onChain());
-      expect(classifyDestination(uri, on({ families: { bitcoin: true, spark: false } }))).toEqual(onChain());
+      const fallback = { ...onChain(), fallback: { from: 'lightning', reason: 'unsupported' } };
+      expect(classifyDestination(uri, context({ lnurl: { enabled: false, hosts } }))).toEqual(fallback);
+      expect(classifyDestination(uri, context())).toEqual(fallback);
+      expect(classifyDestination(uri, on({ families: { bitcoin: true, spark: false } }))).toEqual(fallback);
     });
 
     it('still prefers a payable invoice and still refuses a URI without an address as before', () => {

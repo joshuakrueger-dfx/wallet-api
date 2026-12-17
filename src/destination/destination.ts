@@ -1,3 +1,4 @@
+import type { HttpException } from '@nestjs/common';
 import { BitcoinNetwork, readDestination } from '../bitcoin/bitcoin-network';
 import { WalletErrors } from '../common/wallet-error';
 import { LnurlHostList } from '../config/lnurl-hosts';
@@ -41,6 +42,27 @@ export type DestinationAnswer = {
   expiresAt?: string;
   /** For a Lightning address: the address in lower case. */
   address?: string;
+  /**
+   * For the Bitcoin address of a BIP-21 URI whose `lightning` value is not paid: that the answer is a fallback to
+   * on-chain, and why the Lightning value was not taken (`DestinationFallbackReason`). The client never pays it
+   * silently: it shows the payment as on-chain, not Lightning, with its on-chain fee, and the user confirms that.
+   */
+  fallback?: { from: 'lightning'; reason: DestinationFallbackReason };
+};
+
+/**
+ * Why the `lightning` value of a BIP-21 URI next to an address was not paid: an invoice that has expired
+ * (`expired`) or is of another network (`otherNetwork`), an LNURL-pay or Lightning address of a host that is not
+ * listed (`hostNotAllowed`), a value the wallet knows but does not pay here (`unsupported`: the spark family or the
+ * lookup is off, LNURL-withdraw, -auth or -channel, a Spark address), and text that is none of these
+ * (`unrecognized`).
+ */
+export type DestinationFallbackReason = 'expired' | 'otherNetwork' | 'hostNotAllowed' | 'unsupported' | 'unrecognized';
+
+const FALLBACK_REASONS: Readonly<Record<string, DestinationFallbackReason>> = {
+  DestinationExpired: 'expired',
+  DestinationOtherNetwork: 'otherNetwork',
+  DestinationUnrecognized: 'unrecognized',
 };
 
 export type DestinationContext = {
@@ -164,6 +186,25 @@ function lookupBesideAddress(value: string, context: DestinationContext): Destin
   return lnurlAnswer(value, context.lnurl, context);
 }
 
+/**
+ * Why the `lightning` value of a BIP-21 URI next to an address is not paid: the refusal it would get on its own, by its
+ * code (and the reason `hostNotAllowed`); a value that would be answered on its own but is not paid beside an address
+ * (a Spark address, or anything while the spark family is off) is `unsupported`.
+ */
+function fallbackReason(value: string, context: DestinationContext): DestinationFallbackReason {
+  try {
+    plainAnswer(value, null, context);
+  } catch (error) {
+    // The classifiers throw only the refusals of `WalletErrors`.
+    const body = (error as HttpException).getResponse() as { code: string; reason?: string };
+    if (body.reason === 'hostNotAllowed') {
+      return 'hostNotAllowed';
+    }
+    return FALLBACK_REASONS[body.code] ?? 'unsupported';
+  }
+  return 'unsupported';
+}
+
 /** Everything but a BIP-21 URI: a Spark address or invoice, an LNURL target, a Bitcoin address. */
 function plainAnswer(text: string, amountSats: number | null, context: DestinationContext): DestinationAnswer {
   const spark = readSparkInput(text);
@@ -204,8 +245,9 @@ function withUriAmount(answer: DestinationAnswer, uriAmountSats: number | null):
  *
  * A BIP-21 URI answers its `lightning` invoice when the spark family is on and a send can still pay that invoice
  * (Lightning first), then its `lightning` LNURL-pay or Lightning address when it can be looked up
- * (`lookupBesideAddress`), otherwise its address with the URI's amount; without an address, what its `lightning` value
- * is. The URI's amount goes with the Lightning answer as `withUriAmount` says.
+ * (`lookupBesideAddress`), otherwise its address with the URI's amount, marked as the on-chain `fallback` of the
+ * `lightning` value with the reason it was not paid (owner decision of 2026-12-17: never silently); without an
+ * address, what its `lightning` value is. The URI's amount goes with the Lightning answer as `withUriAmount` says.
  */
 export function classifyDestination(input: string, context: DestinationContext): DestinationAnswer {
   const text = input.trim();
@@ -231,6 +273,9 @@ export function classifyDestination(input: string, context: DestinationContext):
     if (lookup) {
       return withUriAmount(lookup, uri.amountSats);
     }
+    // Never silently: the answer says that it is the on-chain fallback of a Lightning value, and why.
+    const onChain = bitcoinAnswer(uri.address, uri.amountSats, context);
+    return { ...onChain, fallback: { from: 'lightning', reason: fallbackReason(uri.lightning, context) } };
   }
   return bitcoinAnswer(uri.address, uri.amountSats, context);
 }

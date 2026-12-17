@@ -32,11 +32,13 @@ fails.
 - `lnurl-resolver.ts` (R01 to R24): the choice of the Lightning method, the fixed amount, the quote's and the invoice's
   expiry, the amount the user saw, the range of a chosen amount, the invoice's amount, description hash, network and
   payment hash, the callback's origin and quote, LNURL errors, metadata, the meaning of a 404;
-- `bolt11.ts` (B01 to B03) and `destination.ts` (D01 to D10): the hash fields, and the host list, the spark and lookup
+- `bolt11.ts` (B01 to B03) and `destination.ts` (D01 to D15): the hash fields, and the host list, the spark and lookup
   switches and the answer for LNURL-withdraw in the destination check; for the LNURL-pay or Lightning address in the
   `lightning` parameter of a BIP-21 URI next to an address (D05 to D10): the spark and lookup switches, a host that is
-  not listed, LNURL-withdraw or a broken LNURL (each pays the address instead), the URI's amount, and Lightning first.
-  D01 to D10 also run alone with `--tests test/destination`;
+  not listed, LNURL-withdraw or a broken LNURL (each pays the address instead), the URI's amount, and Lightning first;
+  for the address paid instead (D11 to D15): it is answered as the on-chain `fallback` with its reason, never silently
+  (owner decision of 2026-12-17), the reasons `hostNotAllowed`, `expired` and `unsupported` (a Spark address), and no
+  fallback for a URI without a `lightning` value. D01 to D15 also run alone with `--tests test/destination`;
 - `lnurl-lookup.service.ts` (Q01 to Q05): a BIP-21 URI is looked up by its `lightning` value, as the destination check
   answers it, and refused where that check refuses it (no `lightning` value, a `req-` parameter).
 
