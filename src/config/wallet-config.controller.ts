@@ -75,6 +75,12 @@ class WalletFeaturesDto {
   })
   lastPasskeyConfirmation: boolean;
 
+  @ApiProperty({
+    description: 'Own Lightning address: claim, read and release (/v1/wallet/lightning-address)',
+    example: false,
+  })
+  lightningAddress: boolean;
+
   @ApiProperty({ description: 'Wallet seed of a passkey without PRF under a personal password', example: false })
   passwordWallet: boolean;
 

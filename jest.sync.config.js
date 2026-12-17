@@ -43,6 +43,9 @@ module.exports = {
     '<rootDir>/test/wallet-features.spec.ts',
     // The fiat balances of the linked DFX account (endpoint side; the sync side is in test/sync/dfx/).
     '<rootDir>/test/fiat/**/*.spec.ts',
+    // The own Lightning address (step L1 of docs/lightning-address.md).
+    '<rootDir>/test/lightning-address/**/*.spec.ts',
+    '<rootDir>/test/lightning-address/**/*.db-spec.ts',
     '<rootDir>/test/fiat/**/*.db-spec.ts',
     // The destination check of the send field.
     '<rootDir>/test/destination/**/*.spec.ts',
@@ -143,6 +146,9 @@ module.exports = {
     // The reload secret of a wallet session.
     'src/session-reload/**/*.ts',
     'src/migrations/1799140000000-SessionReloadSecret.ts',
+    // The own Lightning address, step L1 of docs/lightning-address.md (storage and routes).
+    'src/lightning-address/**/*.ts',
+    'src/migrations/1799220000000-LightningAddress.ts',
   ],
   // The regtest integration tests run on their own: `npm run test:sync:regtest`.
   testPathIgnorePatterns: ['/node_modules/', '<rootDir>/test/sync/regtest/'],

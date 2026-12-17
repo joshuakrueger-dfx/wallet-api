@@ -72,6 +72,15 @@ entry at the newest payment or none, an unknown balance as 0, a test value on ma
 counts the wallet, and another family read. They run with
 `--config jest.sync.config.js --tests test/portfolio/portfolio-spark` and `SYNC_TEST_DATABASE_URL`.
 
+`tools/mutations-a.json` lists the variants of the own Lightning address, step L1 of
+[docs/lightning-address.md](../docs/lightning-address.md) (A01 to A21): a username rule that takes upper case, two
+characters, any text containing a match, a reserved name or a number; a claim without a stored Spark address or for
+another identity, a second active address, a race answered as taken; a released username taken by another account, a
+claim again that keeps the old identity, a released address read as active, a release that deletes the username,
+another account's Spark address; the active index, the grants of both roles; and the route without the feature or the
+family check, or with the session checked first. They run with
+`--config jest.sync.config.js --tests test/lightning-address` and `SYNC_TEST_DATABASE_URL`.
+
 ## Run
 
 From the root of the repository, after `npm ci`:

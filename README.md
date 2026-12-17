@@ -129,6 +129,7 @@ Wallet API decides which chain families the passkey wallet offers. The app shows
     "fiatValues": false,
     "hardwareWallets": false,
     "lastPasskeyConfirmation": false,
+    "lightningAddress": false,
     "passwordWallet": false,
     "portfolioHistory": true,
     "sessionReloadSecret": false,
@@ -277,6 +278,9 @@ field or value of a route that stays on refuses it while off as named below, wit
   passkey is revoked as any other. The app's full-stack E2E (DFXswiss/app,
   `e2e-stack/specs/passkey-wallet-block.spec.ts`) tests the refusal against a local run of this service, so it needs
   the switch on in `loc.ts`. Switching it on in Staging or Production waits for the app that sends `confirmLast`.
+- `lightningAddress`: the account's own Lightning address, step L1 of [docs/lightning-address.md](docs/lightning-address.md):
+  `GET`, `PUT` and `POST release` of `/v1/wallet/lightning-address` (section "Lightning address"); 403
+  `WalletFeatureDisabled` while off.
 - `passwordWallet`: the wallet seed of a passkey without PRF under a personal password (section "Password wallet"):
   `GET` and `POST /v1/wallet/seed`, `POST /v1/wallet/seed/password/begin` and `POST /v1/wallet/seed/password`, the
   field `seedProtection` of `POST /v1/wallet/register/finish` (while off, a request that carries it answers 403
@@ -2397,6 +2401,30 @@ without letter case; of several, the earliest counts. No new column and no new g
 `spark_payment`. `paid` turns `true` with the first sync after the payment (`spark.sync` runs every 30 seconds while
 the device session is live); a payment the SDK still lists as `pending` does not count. `status` of the request stays
 `ready`: it says that the invoice exists, `paid` says that it was paid.
+
+## Lightning address
+
+The account's own Lightning address, step L1 of [docs/lightning-address.md](docs/lightning-address.md) (a
+reconstruction of the lost plan L1 to L6): the username the account claimed, bound to the identity of its stored Spark
+address. Only storage and these routes exist: no public LNURL route, no invoice, and no address with a domain, which
+are open product questions (that document, section 6). The routes answer from the database only.
+
+**Guard order:** the spark family (403 `WalletFamilyDisabled`), then the feature `lightningAddress` (403
+`WalletFeatureDisabled`; `src/config/environments/<env>.ts`), both before the session check; then the session (401),
+then validation (400).
+
+| Route                                       | Does                                                                         |
+| ------------------------------------------- | ---------------------------------------------------------------------------- |
+| `GET /v1/wallet/lightning-address`          | `{ lightningAddress: { username, claimedAt } \| null }`, the active one      |
+| `PUT /v1/wallet/lightning-address`          | claims `{ username }` for the identity of the account's stored Spark address |
+| `POST /v1/wallet/lightning-address/release` | releases the active address (204); the username stays the account's          |
+
+Rules in force until the owner decides (docs/lightning-address.md, section 6): a username is `^[a-z0-9]{3,32}$` and
+not one of the reserved names (`RESERVED_USERNAMES`), else 400 `LightningAddressInvalid`; an account without a stored
+Spark address gets 409 `SparkAddressMissing`; one active address per account (409 `LightningAddressExists`: release it
+first, there is no direct change); a username belongs to the account that claimed it for ever, also after its release,
+so only that account can claim it again (409 `LightningAddressTaken` for anyone else). Table `lightning_address`
+(migration `1799220000000-LightningAddress`): the endpoints insert and release, the sync service only reads.
 
 ## Spark addresses
 

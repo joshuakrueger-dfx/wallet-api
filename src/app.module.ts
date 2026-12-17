@@ -29,6 +29,7 @@ import { PortfolioModule } from './portfolio/portfolio.module';
 import { PricesModule } from './prices/prices.module';
 import { ProxyModule } from './proxy/proxy.module';
 import { SessionReloadModule } from './session-reload/session-reload.module';
+import { LightningAddressModule } from './lightning-address/lightning-address.module';
 import { SparkModule } from './spark/spark.module';
 import { WalletModule } from './wallet/wallet.module';
 import { WalletsModule } from './wallets/wallets.module';
@@ -81,6 +82,7 @@ import { WalletsModule } from './wallets/wallets.module';
     PortfolioModule,
     WalletsModule,
     SessionReloadModule,
+    LightningAddressModule,
   ],
 })
 export class AppModule {}

@@ -60,6 +60,7 @@ export const WALLET_FEATURES = [
   'fiatValues',
   'hardwareWallets',
   'lastPasskeyConfirmation',
+  'lightningAddress',
   'passwordWallet',
   'portfolioHistory',
   'sessionReloadSecret',
