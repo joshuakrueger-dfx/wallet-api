@@ -730,7 +730,7 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
   context. Before it asks, it takes the leaves the total does not need out of the SDK's swap package (the device
   refuses a swap that gives away more than the payment needs) and asks for no swap of more than 1,000,000 sats. One
   swap per confirmation: a send that needs another swap afterwards fails (`swap-incomplete`), one that is no longer
-  what the user confirmed when the swap is to run fails without a signature (`swap-changed`), and one whose swap has an
+  what the user confirmed when the swap is to run is offered anew without a signature (below), and one whose swap has an
   unknown outcome fails as `swap-interrupted`: the publish of the signed swap failed (the SDK's error does not tell
   whether the leaves reached the SSP), or this service did not finish the swap before it stopped (set when the wallet
   opens again). The leaves come back with the next claim; nothing is swapped a second time for the confirmation. Only a `transfer` package is stored for the device; anything else fails as
@@ -786,10 +786,21 @@ environment is on (`walletFamilies.spark` in `src/config/environments/<env>.ts`)
 - **The states of a send with a leaf swap**, from the prepare to the package (spark-spike.md, 6.4): `prepared` without
   a package and `swap: { sats, confirmedAt: null }` waits for the user; `POST send/:id/confirm` stores the yes once; this
   service takes it once and swaps only when amount, fee and value to swap are still the confirmed ones; then it stores
-  the package with `swap.confirmedAt`. The ends, each `failed` with its code and none swapped a second time:
-  `swap-cap` (over the cap, before the user is asked), `swap-changed` (amount, fee or value no longer the confirmed
-  ones: before the swap nothing is signed; after it the package is not stored, so a fee higher than confirmed is never
-  signed), `swap-incomplete` (a second swap would be needed), `swap-interrupted` (the outcome of the swap is unknown:
+  the package with `swap.confirmedAt`. The swap carried out is the one shown: the SDK's swap package of the prepare is
+  kept with the send (`swap_package`, migration `1799230000000-SparkSwapPackage`) and carried out as it is while its
+  leaves are still held (available, not reserved, not missing: `PostgresLeafStore.held`), worth exactly the confirmed
+  value and a swap the device takes. SDK 0.28.3 selects the leaves of a swap in the order its tree store returns them
+  (`SLIM_LEAF_CANDIDATES_SQL` has no ORDER BY, and a refresh of the leaves rewrites the rows), so a swap built anew at
+  the confirmation could name other leaves of another value with nothing changed (`swap-changed` in 3 of 26 swaps of
+  the Full-Stack test). A swap built anew is carried out only when it is exactly the confirmed one (a send prepared
+  before the swap was kept, or kept leaves that are gone). When neither holds, or amount or fee changed, or the leaves
+  add up by now to another payment, nothing is signed: the send is renewed (`requested` again; the renewal trigger
+  clears package, swap, kept swap and confirmation), prepared with the swap of then, and the device asks the user
+  again. Every end and every offer anew is logged with the send id and its code or reason (`spark send ended` with
+  the step `prepare` or `swap`, `spark swap offered again`). The ends, each `failed` with its code and none swapped a
+  second time: `swap-cap` (over the cap, before the user is asked), `swap-changed` (after the swap, the package has
+  another amount or fee: it is not stored, so a fee higher than confirmed is never signed), `swap-incomplete` (a second
+  swap would be needed), `swap-interrupted` (the outcome of the swap is unknown:
   its publish failed, or this service stopped during it; what it moved comes back with a later sync), and
   `leaf-limit`, `answer-too-large`, `sign-context`, `signer-refused`, `signer-timeout` for the swap's sign requests. A
   413 on a swap's sign request ends the send at once (`answer-too-large`): the confirmation is taken, so nothing is

@@ -492,6 +492,11 @@ export interface LeafStore {
   /** The stored `TreeNode` of each of the leaves `leafIds` of the wallet `identityPublicKey` that is stored, by id. */
   nodes(identityPublicKey: string, leafIds: readonly string[]): Promise<Map<string, unknown>>;
   /**
+   * Like `nodes`, but only the leaves the wallet can still spend: available, not reserved by the SDK and not missing
+   * at the operators. A swap kept from a prepare is carried out only with such leaves.
+   */
+  held(identityPublicKey: string, leafIds: readonly string[]): Promise<Map<string, unknown>>;
+  /**
    * The stored parent of each of the leaves `leaves` (a leaf id and the id of its parent) whose parent is stored, by
    * leaf id: the node with exactly that id among the leaf's stored ancestors.
    */
@@ -513,6 +518,16 @@ export class PostgresLeafStore implements LeafStore {
   async nodes(identityPublicKey: string, leafIds: readonly string[]): Promise<Map<string, unknown>> {
     const rows = await this.storage.query<{ id: string; data: unknown }>(
       `SELECT "id", "data" FROM "brz_tree_leaves" WHERE "user_id" = $1 AND "id" = ANY($2::text[])`,
+      [Buffer.from(identityPublicKey, 'hex'), [...leafIds]],
+    );
+    return new Map(rows.map((row) => [row.id, row.data]));
+  }
+
+  /** The SDK's own conditions of a leaf it may select (`SLIM_LEAF_CANDIDATES_SQL` of 0.28.3's tree store). */
+  async held(identityPublicKey: string, leafIds: readonly string[]): Promise<Map<string, unknown>> {
+    const rows = await this.storage.query<{ id: string; data: unknown }>(
+      `SELECT "id", "data" FROM "brz_tree_leaves" WHERE "user_id" = $1 AND "id" = ANY($2::text[])
+         AND "status" = 'Available' AND "is_missing_from_operators" = FALSE AND "reservation_id" IS NULL`,
       [Buffer.from(identityPublicKey, 'hex'), [...leafIds]],
     );
     return new Map(rows.map((row) => [row.id, row.data]));

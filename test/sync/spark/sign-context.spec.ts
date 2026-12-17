@@ -434,4 +434,18 @@ describe('PostgresLeafStore', () => {
       },
     ]);
   });
+
+  it('reads as held only the leaves the SDK would still select: available, not reserved, not missing', async () => {
+    const db = new RecordingDb(() => [{ id: 'a', data: storedNode('a', 600) }]);
+    const held = await new PostgresLeafStore(db).held(VERIFYING_KEY, ['a', 'b']);
+    expect([...held]).toEqual([['a', storedNode('a', 600)]]);
+    expect(db.calls).toEqual([
+      {
+        // The conditions of SDK 0.28.3's own selection (`SLIM_LEAF_CANDIDATES_SQL` of its Postgres tree store).
+        sql: `SELECT "id", "data" FROM "brz_tree_leaves" WHERE "user_id" = $1 AND "id" = ANY($2::text[])
+         AND "status" = 'Available' AND "is_missing_from_operators" = FALSE AND "reservation_id" IS NULL`,
+        params: [Buffer.from(VERIFYING_KEY, 'hex'), ['a', 'b']],
+      },
+    ]);
+  });
 });

@@ -98,6 +98,16 @@ another account's Spark address; the active index, the grants of both roles; and
 family check, or with the session checked first. They run with
 `--config jest.sync.config.js --tests test/lightning-address` and `SYNC_TEST_DATABASE_URL`.
 
+`tools/mutations-x.json` lists the variants of the swap kept from the prepare (X01 to X18), the fix of `swap-changed`
+with nothing changed by the user (SDK 0.28.3 selects the leaves of a swap in no fixed order): a swap built anew at the
+confirmation instead of the kept one, kept leaves the wallet no longer holds, worth another value, or a kept swap the
+device refuses; amount and fee of the confirmation not compared; a dead end instead of the offer anew, before the swap
+and for a send that needs no swap any more, and an offer anew after a swap ran; the kept swap not stored, not written
+or not answered; an offer anew of a send whose confirmation was not taken, or one that ends it; a reserved leaf counted
+as held; a renewal that keeps the kept swap, the grant and the check of migration `1799230000000-SparkSwapPackage`; and
+the log of a send's end without its code. They run with
+`--config jest.sync.config.js --tests test/sync/spark,test/sync/spark.db-spec.ts` and `SYNC_TEST_DATABASE_URL`.
+
 ## Run
 
 From the root of the repository, after `npm ci`:
