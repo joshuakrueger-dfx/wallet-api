@@ -2853,6 +2853,19 @@ an entry of its own. Movements of the same time are taken in the order of their 
 settled or sent, then released or returned). `dfxReference` is the DFX order id, else the transaction uid, else null.
 While either feature is off, the history is the same as without the fiat balances.
 
+Payments of the Spark wallet, only while the spark family is on (`walletFamilies.spark`): every payment the payment
+list answers (`GET /v1/wallet/spark/payments`, section "Spark payments": the methods `lightning` and `spark`) is an
+entry of its own in the same list, so the wallet shows Lightning and Bitcoin in one history from this service, and the
+client merges nothing. Its id is `s-` and the base64url SHA-256 of the payment's id; its kind `receive` or `send`; its
+state the payment's (`pending`, `completed`, `failed`); its time the time of the payment. A received or sent payment
+has one leg of BTC on the network `Spark` (`Spark:BTC`, the asset of the registry) with its amount, a send its fee as
+the `network` fee; a failed payment moved nothing and shows no leg and no fee. The detail names the payment as
+`spark`: `{ paymentId, method, invoice, address, description }` with the invoice the SDK reports, else the one the
+account's send named, and the Spark address a send went to, as the payment list names them. An account with a Spark
+payment has a history, and a payment the sync service stores or changes after the last match makes the account due.
+While the family is off, `spark_payment` is not read and the history is the same as without it. No DFX business
+transaction names a Spark payment today, so none is merged into a DFX entry.
+
 Every wallet has this history, with or without a registered descriptor. The chain transactions are those of the
 account's addresses, the same address set the portfolio values (`accountAddressesSql`,
 `src/bitcoin/chain/account-addresses.ts`): the addresses of its registered descriptors (the passkey wallet, its
@@ -2893,8 +2906,8 @@ user's DFX account gains) or `out`. Asset ids are `<network id>:<symbol>` (for e
   the account, null before the first. Each entry: `{ id, kind, state, time, legs: [{ assetId, amount, direction }],
 fiatLegs: [{ currency, amount, direction }], chainTxIds: [{ networkId, txId }], dfxReference }`. `kind` is `buy`,
   `sell`, `swap`, `deposit` (an unassigned bank deposit, or a deposit to the fiat balance), `send`, `receive`, `self`,
-  `referral`, or `payout` (a bank payout from the fiat balance); `id` is `d-<DFX uid>`, `c-<network id>-<txid>`, or
-  `f-<hash>` for an entry of the fiat balance; `dfxReference` is the DFX uid, for an entry of the fiat balance its DFX
+  `referral`, or `payout` (a bank payout from the fiat balance); `id` is `d-<DFX uid>`, `c-<network id>-<txid>`,
+  `f-<hash>` for an entry of the fiat balance, or `s-<hash>` for a payment of the Spark wallet; `dfxReference` is the DFX uid, for an entry of the fiat balance its DFX
   order id or transaction uid, or null. 400 `HistoryLimitInvalid`, 400 `HistoryCursorInvalid`.
 - `GET /v1/wallet/history/:id`: the entry and its detail: `fees` (`[{ kind, amount, assetId? , currency? }]`, `kind`
   `network` for the wallet's own network fee, `dfx`, `payoutNetwork`, `bank`, `platform` for the fees DFX charged in
@@ -2904,8 +2917,9 @@ fiatLegs: [{ currency, amount, direction }], chainTxIds: [{ networkId, txId }], 
   `dfx` (`{ uid, state, reason }` of DFX, or null), and on an entry that has any, `fiatMovements`
   (`[{ id, type, currency, amount, direction, time }]`, the movements of the fiat balance it is made of or that belong
   to it, oldest first; `type` as the DFX API names it, `amount` positive with two places, `direction` `in` when it
-  adds to the available balance and `out` when it takes from it); an entry without movements has no such field. 404
-  `HistoryEntryNotFound`, also for another account's id.
+  adds to the available balance and `out` when it takes from it); an entry without movements has no such field; and on
+  an entry of a Spark payment `spark` (`{ paymentId, method, invoice, address, description }`, above), absent on every
+  other entry. 404 `HistoryEntryNotFound`, also for another account's id.
 
 Each wallet account may send 20 link writes and 1200 reads per hour to one instance; the next one answers 429
 `DfxHistoryRateLimited` with `Retry-After`, before any database access.

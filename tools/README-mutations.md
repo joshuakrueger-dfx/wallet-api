@@ -56,6 +56,15 @@ amount and price, the price of the entered currency, the store's write and read,
 `1799210000000-SparkReceiveFiat`, and the JSON type check of the route. They run with
 `--config jest.spark.config.js --tests test/spark` and `SYNC_TEST_DATABASE_URL`.
 
+`tools/mutations-y.json` lists the variants of the Spark payments in the merged history (Y01 to Y21): payments not
+read while the spark family is on or read while it is off, an account with Spark payments only left out or counted
+while the family is off, a changed payment that makes no account due or does so while the family is off, other
+methods or another account's payments taken, the invoice of the account's send not named or an invoice named as the
+address, a failed payment with an amount and a fee, a fee on a receive, a send counted as coming in, another asset, a
+pending payment named completed or processing, a payment left out, a leg of zero sats, the payment id used as the
+entry id, and the module that does not follow the spark family or reads another one. They run with
+`--config jest.sync.config.js --tests test/sync/dfx` and `SYNC_TEST_DATABASE_URL`.
+
 ## Run
 
 From the root of the repository, after `npm ci`:
