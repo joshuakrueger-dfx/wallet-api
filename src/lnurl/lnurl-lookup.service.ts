@@ -1,5 +1,6 @@
 import { WalletErrors, walletError } from '../common/wallet-error';
 import { LnurlHostList } from '../config/lnurl-hosts';
+import { isBip21, parseBip21 } from '../destination/bip21';
 import { LnurlLookupRow, LnurlLookupStore } from './lnurl-lookup.store';
 import { readLnurlTarget } from './lnurl-target';
 
@@ -13,6 +14,24 @@ export const LNURL_LOOKUP_LIMITS = {
 } as const;
 
 export type LnurlLookupRequest = { input: string; amountSats?: number; seenAmountSats?: number };
+
+/**
+ * The text a lookup reads. For a BIP-21 URI that is its `lightning` value: the destination check answers the lookup of
+ * that value (`lnurlPay` or `lightningAddress`), with or without an address next to it, and the client sends what was
+ * scanned. Every other text is read as it is. Undefined for a URI the destination check refuses as well: a malformed
+ * one, one without `lightning` (refused as unrecognized), and one with a `req-` parameter (refused as unsupported).
+ */
+function lookupText(input: string): string | 'unsupported' | undefined {
+  const text = input.trim();
+  if (!isBip21(text)) {
+    return text;
+  }
+  const uri = parseBip21(text);
+  if (uri?.unknownRequired) {
+    return 'unsupported';
+  }
+  return uri?.lightning ?? undefined;
+}
 
 function iso(date: Date | null): string | null {
   return date ? new Date(date).toISOString() : null;
@@ -52,10 +71,15 @@ export class LnurlLookupService {
    * Stores a lookup of an LNURL-pay or a Lightning address of a listed host. The codes of the destination check answer
    * what cannot be looked up: 400 `DestinationUnrecognized` for text in no LNURL form or a broken LNURL, 400
    * `DestinationUnsupported` for LNURL-withdraw, -auth, -channel, and with the reason `hostNotAllowed` for a host that is
-   * not listed. 429 `LnurlLookupTooMany` while the account has its maximum of pending lookups.
+   * not listed. 429 `LnurlLookupTooMany` while the account has its maximum of pending lookups. A BIP-21 URI is looked up
+   * by its `lightning` value (`lookupText`).
    */
   async create(accountId: string, request: LnurlLookupRequest) {
-    const read = readLnurlTarget(request.input);
+    const text = lookupText(request.input);
+    if (text === 'unsupported') {
+      throw WalletErrors.destinationUnsupported();
+    }
+    const read = text === undefined ? undefined : readLnurlTarget(text);
     if (!read || ('refused' in read && read.refused === 'malformed')) {
       throw WalletErrors.destinationUnrecognized();
     }

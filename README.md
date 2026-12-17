@@ -200,7 +200,8 @@ the listed host (`src/config/lnurl-hosts.ts`, without a login, `src/sync/lnurl/`
 `LookupDisabled` while `lnurl` is off, then the session (401), the body (400), and for the POST the budget of the account
 (429 `LnurlLookupRateLimited`, 20 per minute in each instance).
 
-- `POST` body: `input` (1 to 2048 characters: an LNURL, an `lnurlp://` URI, a DFX payment link, a Lightning address),
+- `POST` body: `input` (1 to 2048 characters: an LNURL, an `lnurlp://` URI, a DFX payment link, a Lightning address, or
+  a BIP-21 URI with one of them in `lightning`, which is looked up as the destination check answers it),
   optional `amountSats` (the amount the user chose for a pay request without a fixed amount, whole sats) and
   `seenAmountSats` (the amount the user saw before, for a renewal). 400 `DestinationUnrecognized` for text in no LNURL
   form or a broken LNURL, 400 `DestinationUnsupported` for LNURL-withdraw, -auth, -channel and, with `reason`

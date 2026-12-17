@@ -123,6 +123,44 @@ describe('the LNURL lookup service', () => {
     expect(creates).toEqual([]);
   });
 
+  it('looks a BIP-21 URI up by its lightning value, as the destination check answers it', async () => {
+    const { store, creates } = fakeStore();
+    const service = new LnurlLookupService(store, PRD);
+    const address = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
+    await service.create(ACCOUNT, { input: ` bitcoin:${address}?amount=0.0001&lightning=${encodeLnurl(LINK)} ` });
+    await service.create(ACCOUNT, { input: `BITCOIN:${address.toUpperCase()}?LIGHTNING=Bob%40api.dfx.swiss` });
+    await service.create(ACCOUNT, { input: `bitcoin:?lightning=${encodeLnurl(LINK)}`, amountSats: 7 });
+    expect(creates.map((create) => create.lookup)).toEqual([
+      { kind: 'lnurlPay', target: LINK, address: null, amountSats: null, seenAmountSats: null },
+      {
+        kind: 'lightningAddress',
+        target: 'https://api.dfx.swiss/.well-known/lnurlp/bob',
+        address: 'bob@api.dfx.swiss',
+        amountSats: null,
+        seenAmountSats: null,
+      },
+      { kind: 'lnurlPay', target: LINK, address: null, amountSats: 7, seenAmountSats: null },
+    ]);
+  });
+
+  it('refuses a BIP-21 URI the destination check refuses as well, before anything is written', async () => {
+    const { store, creates } = fakeStore();
+    const service = new LnurlLookupService(store, PRD);
+    const address = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
+    for (const [input, code] of [
+      [`bitcoin:${address}`, 'DestinationUnrecognized'],
+      [`bitcoin:${address}?amount=0.0001`, 'DestinationUnrecognized'],
+      [`bitcoin:${address}?lightning=%E0%A4%A`, 'DestinationUnrecognized'],
+      [`bitcoin:${address}?lightning=hello`, 'DestinationUnrecognized'],
+      [`bitcoin:${address}?lightning=${encodeLnurl(LINK)}&req-pop=1`, 'DestinationUnsupported'],
+      [`bitcoin:${address}?lightning=alice@lightning.example`, 'DestinationUnsupported'],
+      [`bitcoin:${address}?lightning=lnurlw://api.dfx.swiss/w?k1=00`, 'DestinationUnsupported'],
+    ]) {
+      expect(await refusal(service.create(ACCOUNT, { input }))).toEqual({ status: 400, code });
+    }
+    expect(creates).toEqual([]);
+  });
+
   it('answers 429 LnurlLookupTooMany at the pending cap', async () => {
     const { store } = fakeStore([], null);
     expect(await refusal(new LnurlLookupService(store, PRD).create(ACCOUNT, { input: LINK }))).toEqual({

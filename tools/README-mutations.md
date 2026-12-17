@@ -36,7 +36,9 @@ fails.
   switches and the answer for LNURL-withdraw in the destination check; for the LNURL-pay or Lightning address in the
   `lightning` parameter of a BIP-21 URI next to an address (D05 to D10): the spark and lookup switches, a host that is
   not listed, LNURL-withdraw or a broken LNURL (each pays the address instead), the URI's amount, and Lightning first.
-  D01 to D10 also run alone with `--tests test/destination`.
+  D01 to D10 also run alone with `--tests test/destination`;
+- `lnurl-lookup.service.ts` (Q01 to Q05): a BIP-21 URI is looked up by its `lightning` value, as the destination check
+  answers it, and refused where that check refuses it (no `lightning` value, a `req-` parameter).
 
 `tools/mutations-k.json` lists the variants of the LNURL lookup table and its sync (K01 to K30): the switch
 `walletLookups.lnurl`, the guard order of the lookup routes and their budget, the host check, the codes, the pending cap
