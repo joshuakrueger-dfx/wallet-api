@@ -77,15 +77,25 @@ describe('the LNURL lookup service', () => {
       amountSats: null,
       seenAmountSats: null,
     });
-    // Owner decision D2: a Lightning address of a third-party server is looked up as well.
-    await service.create(ACCOUNT, { input: 'alice@lightning.example' });
-    expect(creates[2].lookup).toEqual({
-      kind: 'lightningAddress',
-      target: 'https://lightning.example/.well-known/lnurlp/alice',
-      address: 'alice@lightning.example',
-      amountSats: null,
-      seenAmountSats: null,
-    });
+  });
+
+  // Owner decision D2, reversed flow: a third-party server is no lookup, the device fetches its invoice itself and this
+  // service fetches nothing of it. Red on 8cc27dfd, which stored the lookup for the sync service to resolve.
+  it('stores no lookup of a third-party server: it answers hostNotAllowed before anything is written', async () => {
+    const { store, creates } = fakeStore();
+    const service = new LnurlLookupService(store, PRD);
+    for (const input of [
+      'alice@lightning.example',
+      encodeLnurl('https://pay.example.com/lnurlp/x'),
+      'lnurlp://pay.example.com/lnurlp/x',
+      `bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?lightning=alice%40lightning.example`,
+    ]) {
+      expect([input, await refusal(service.create(ACCOUNT, { input }))]).toEqual([
+        input,
+        { status: 400, code: 'DestinationUnsupported' },
+      ]);
+    }
+    expect(creates).toEqual([]);
   });
 
   it('refuses what cannot be looked up with the codes of the destination check, before anything is written', async () => {

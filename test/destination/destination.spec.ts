@@ -379,7 +379,7 @@ describe('LNURL targets while the lookup is on (docs/spark-scan-to-pay.md)', () 
   const link = 'https://api.dfx.swiss/v1/lnurlp/pl_8sJ2Kd9fQ1';
 
   it('answers an LNURL-pay of a listed host for a lookup, in every form the scan can bring', () => {
-    const expected = { kind: 'lnurlPay', family: 'spark', normalized: link };
+    const expected = { kind: 'lnurlPay', family: 'spark', normalized: link, resolver: 'service' };
     for (const input of [
       encodeLnurl(link),
       `lightning:${encodeLnurl(link).toLowerCase()}`,
@@ -393,25 +393,32 @@ describe('LNURL targets while the lookup is on (docs/spark-scan-to-pay.md)', () 
       kind: 'lightningAddress',
       family: 'spark',
       normalized: 'https://api.dfx.swiss/.well-known/lnurlp/bob',
+      resolver: 'service',
       address: 'bob@api.dfx.swiss',
     });
   });
 
-  // Owner decision D2: Lightning addresses and LNURL-pay of third-party hosts are looked up (the device checks the
-  // invoice itself before it signs); only a host that is not reachable is refused.
-  it('answers a Lightning address and an LNURL-pay of a third-party host for a lookup', () => {
+  // Owner decision D2, reversed flow: a Lightning address or an LNURL-pay of a third-party host is answered for the
+  // device, which fetches its invoice itself; this service only classifies it. Only a host that is not reachable is
+  // refused. Red on 8cc27dfd, which answered it without a resolver, for a lookup of the sync service.
+  it('answers a Lightning address and an LNURL-pay of a third-party host for the device to resolve', () => {
     expect(classifyDestination('Alice@Lightning.Example', on())).toEqual({
       kind: 'lightningAddress',
       family: 'spark',
       normalized: 'https://lightning.example/.well-known/lnurlp/alice',
+      resolver: 'device',
       address: 'alice@lightning.example',
     });
     expect(classifyDestination(encodeLnurl('https://pay.example.com/lnurlp/x?id=1'), on())).toEqual({
       kind: 'lnurlPay',
       family: 'spark',
       normalized: 'https://pay.example.com/lnurlp/x?id=1',
+      resolver: 'device',
     });
-    expect(classifyDestination('lnurlp://pay.example.com/lnurlp/x', on())).toMatchObject({ kind: 'lnurlPay' });
+    expect(classifyDestination('lnurlp://pay.example.com/lnurlp/x', on())).toMatchObject({
+      kind: 'lnurlPay',
+      resolver: 'device',
+    });
   });
 
   it('refuses a target of a host that is not reachable as unsupported', () => {
@@ -468,11 +475,13 @@ describe('LNURL targets while the lookup is on (docs/spark-scan-to-pay.md)', () 
         kind: 'lnurlPay',
         family: 'spark',
         normalized: link,
+        resolver: 'service',
       });
       expect(classifyDestination(`bitcoin:${ADDRESS}?amount=0.0001&lightning=lightning%3A${lnurl}`, on())).toEqual({
         kind: 'lnurlPay',
         family: 'spark',
         normalized: link,
+        resolver: 'service',
         amountSats: 10_000,
         amountSource: 'uri',
       });
@@ -480,6 +489,7 @@ describe('LNURL targets while the lookup is on (docs/spark-scan-to-pay.md)', () 
         kind: 'lightningAddress',
         family: 'spark',
         normalized: 'https://api.dfx.swiss/.well-known/lnurlp/bob',
+        resolver: 'service',
         address: 'bob@api.dfx.swiss',
       });
     });
@@ -511,6 +521,7 @@ describe('LNURL targets while the lookup is on (docs/spark-scan-to-pay.md)', () 
       // A third-party Lightning address beside an address is paid over Lightning first (D2).
       expect(classifyDestination(`bitcoin:${ADDRESS}?lightning=alice%40lightning.example`, on())).toMatchObject({
         kind: 'lightningAddress',
+        resolver: 'device',
         address: 'alice@lightning.example',
       });
       expect(classifyDestination(`bitcoin:?lightning=${encodeLnurl(link)}`, on())).toMatchObject({ kind: 'lnurlPay' });

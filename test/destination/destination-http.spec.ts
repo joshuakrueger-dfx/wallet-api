@@ -149,13 +149,19 @@ describe('POST /v1/wallet/destination', () => {
       expect(await refused.json()).toMatchObject({ code: 'DestinationUnsupported' });
       const answered = await on.post({ input: link });
       expect(answered.status).toBe(200);
-      expect(await answered.json()).toEqual({ kind: 'lnurlPay', family: 'spark', normalized: link });
+      expect(await answered.json()).toEqual({
+        kind: 'lnurlPay',
+        family: 'spark',
+        normalized: link,
+        resolver: 'service',
+      });
       // The host list is the environment's: the local origin only on loc with its variable, prd's host not on loc.
       expect((await on.post({ input: local })).status).toBe(400);
       expect(await (await loc.post({ input: local })).json()).toEqual({
         kind: 'lnurlPay',
         family: 'spark',
         normalized: local,
+        resolver: 'service',
       });
       // A host that is not listed: the code of an unsupported destination, with the reason and its own sentence, which
       // the app shows (docs/spark-scan-to-pay.md, section 4), not the sentence of a kind the wallet cannot pay yet.
@@ -167,8 +173,14 @@ describe('POST /v1/wallet/destination', () => {
         retryable: false,
         reason: 'hostNotAllowed',
       };
-      // A public host is a third-party LNURL server on every environment (owner decision D2); a local name is not.
-      expect((await loc.post({ input: link })).status).toBe(200);
+      // A public host is a third-party LNURL server on every environment (owner decision D2), resolved by the device;
+      // a local name is not.
+      expect(await (await loc.post({ input: link })).json()).toEqual({
+        kind: 'lnurlPay',
+        family: 'spark',
+        normalized: link,
+        resolver: 'device',
+      });
       expect(await (await loc.post({ input: 'shop@merchant.local' })).json()).toEqual(hostNotAllowed);
       expect(await (await on.post({ input: encodeLnurl(local) })).json()).toEqual(hostNotAllowed);
       // While the lookup is off, every LNURL is refused for that, without the reason.
